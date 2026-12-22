@@ -56,6 +56,7 @@ namespace tracy {
 
   int assemble(int argc, char** argv) {
     AssembleConfig c;
+    std::vector<std::string> excludedTraces;
   
     // Parameter
     boost::program_options::options_description generic("Generic options");
@@ -105,6 +106,7 @@ namespace tracy {
     if ((vm.count("help")) || (!vm.count("input-file"))) {
       std::cout << "Usage: tracy " << argv[0] << " [OPTIONS] trace1.ab1 trace2.ab1 ..." << std::endl;
       std::cout << visible_options << "\n";
+      if (vm.count("help")) return 0;
       return -1;
     }
 
@@ -250,6 +252,7 @@ namespace tracy {
 	  }
 	} else {
 	  std::cerr << "Warning: " << c.ab[i].stem().string() << " is not matching to the reference! Trace file will be excluded!" << std::endl;
+	  excludedTraces.push_back(c.ab[i].stem().string());
 	}
       }
 
@@ -387,6 +390,12 @@ namespace tracy {
 	  // Append gapped trace to output
 	  assemblyTrace(rfile, padbc, padtr, c.ab[scoreIdx[i].idx].stem().string());
 	}
+	rfile << "]," << std::endl;
+	rfile << "\"excludedTraces\": [";
+	for(uint32_t i = 0; i < excludedTraces.size(); ++i) {
+	  if (i) rfile << ", ";
+	  rfile << "\"" << _jsonEscape(excludedTraces[i]) << "\"";
+	}
 	rfile << "]" << std::endl;
 	rfile << "}" << std::endl;
 	rfile.close();
@@ -435,41 +444,27 @@ namespace tracy {
       // Optimize layout/trimming
       now = boost::posix_time::second_clock::local_time();
       std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Optimize layout" << std::endl;
-      revSeqBasedOnDist(c, inputProfiles, fwdProfiles);
+      std::vector<bool> keepProfiles;
+      boost::multi_array<int32_t, 2> inputScore;
+      overlapLayout(c, inputProfiles, fwdProfiles, keepProfiles, inputScore);
 
       // Any trace we need to exclude?
       std::vector<TProfile> seqProfiles;
       std::vector<uint32_t> idxMap;
       std::vector<bool> fwd;
       for (uint32_t i = 0; i<inputProfiles.size(); ++i) {
-	int32_t seqSize = inputProfiles[i].shape()[1];
-	bool foundHit = false;
-	for(uint32_t j = 0; j<inputProfiles.size(); ++j) {
-	  if (i!=j) {
-	    AlignConfig<true, true> alignconf;
-	    TAlign seqAlign;
-	    int32_t gs = gotoh(inputProfiles[i], inputProfiles[j], seqAlign, alignconf, c.aliscore);
-	    int32_t numAligned = 0;
-	    for(uint32_t k = 0; k < seqAlign.shape()[1];++k) {
-	      if ((seqAlign[0][k] != '-') && (seqAlign[1][k] != '-')) ++numAligned;
-	    }
-	    double frac = (double) numAligned / (double) seqSize;
-	    double scoreThreshold = numAligned * c.matchFraction * c.aliscore.match + numAligned * (1 - c.matchFraction) * c.aliscore.mismatch;
-	    // At least 10% overlap
-	    if ((frac > 0.1) && (numAligned > 25) && (gs > scoreThreshold)) {
-	      foundHit = true;
-	      break;
-	    }
-	  }
-	}
-	if (!foundHit) {
-	  std::cerr << "Warning: " << c.ab[i].stem().string() << " is not matching to any of the other traces! Trace file will be excluded!" << std::endl;
+	if (!keepProfiles[i]) {
+	  std::cerr << "Warning: " << c.ab[i].stem().string() << " is not overlapping with the largest group of connected traces! Trace file will be excluded!" << std::endl;
+	  excludedTraces.push_back(c.ab[i].stem().string());
 	} else {
 	  seqProfiles.push_back(inputProfiles[i]);
 	  idxMap.push_back(i);
 	  fwd.push_back(fwdProfiles[i]);
 	}
       }
+      boost::multi_array<int32_t, 2> pairScore(boost::extents[idxMap.size()][idxMap.size()]);
+      for(uint32_t i = 0; i < idxMap.size(); ++i)
+	for(uint32_t j = 0; j < idxMap.size(); ++j) pairScore[i][j] = inputScore[idxMap[i]][idxMap[j]];
 
       // Enough sequences left?
       if (fwd.size() < 2) {
@@ -481,7 +476,19 @@ namespace tracy {
       now = boost::posix_time::second_clock::local_time();
       std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Assemble traces" << std::endl;
       std::vector<uint32_t> seqidx;
-      msa(c, seqProfiles, align, seqidx);
+      msa(c, seqProfiles, pairScore, align, seqidx);
+
+      // Traces that could not be placed
+      for(uint32_t i = 0; i < idxMap.size(); ++i) {
+	if (std::find(seqidx.begin(), seqidx.end(), i) == seqidx.end()) {
+	  std::cerr << "Warning: " << c.ab[idxMap[i]].stem().string() << " has no sufficient overlap with the assembled traces! Trace file will be excluded!" << std::endl;
+	  excludedTraces.push_back(c.ab[idxMap[i]].stem().string());
+	}
+      }
+      if (seqidx.size() < 2) {
+	std::cerr << "At least 2 overlapping traces are required for de novo assembly!" << std::endl;
+	return -1;
+      }
 
       // Consensus calling
       consensus(c, align, gapped, cs, qstr, false);
@@ -560,7 +567,13 @@ namespace tracy {
 	// Append gapped trace to output
 	assemblyTrace(rfile, padbc, padtr, c.ab[idxMap[seqidx[i]]].stem().string());
       }
-      rfile << "]" << std::endl;
+      rfile << "]," << std::endl;
+	rfile << "\"excludedTraces\": [";
+	for(uint32_t i = 0; i < excludedTraces.size(); ++i) {
+	  if (i) rfile << ", ";
+	  rfile << "\"" << _jsonEscape(excludedTraces[i]) << "\"";
+	}
+	rfile << "]" << std::endl;
       rfile << "}" << std::endl;
       rfile.close();
     }

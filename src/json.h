@@ -106,10 +106,12 @@ namespace tracy
   }
   
   inline void
-  traceJsonOut(std::string const& outfile, BaseCalls& bc, Trace const& tr) {
+  traceJsonOut(std::string const& outfile, BaseCalls& bc, Trace const& tr, uint32_t const trimLeft, uint32_t const trimRight) {
     // Output trace
     std::ofstream rfile(outfile.c_str());
     rfile << "{" << std::endl;
+    rfile << "\"trimLeft\": " << trimLeft << "," << std::endl;
+    rfile << "\"trimRight\": " << trimRight << "," << std::endl;
     _traceJsonOut(rfile, bc, tr);
     rfile << std::endl;
     rfile << "}" << std::endl;
@@ -319,6 +321,7 @@ namespace tracy
 
     // Breakpoint
     rfile << "\"hetindel\": " << bp.indelshift << "," << std::endl;
+    rfile << "\"decompositionFailed\": " << (c.decompFailed ? 1 : 0) << "," << std::endl;
     
     // Decomposition
     rfile << "\"decomposition\": " << "{" << std::endl;
@@ -353,6 +356,7 @@ namespace tracy
       uint32_t qidx = rs1.forward ? (c.trimLeft + var[i].basenum - 1) : (bc.primary.size() - (c.trimRight + var[i].basenum));
       rfile << (int32_t) bc.estQual[qidx] << ", ";
       if ((int32_t) bc.estQual[qidx] < c.qualCut) rfile << "\"LowQual\", ";
+      else if (var[i].lowconf) rfile << "\"DecompFailed\", ";
       else rfile << "\"PASS\", ";
       rfile << "\"" << variantType(var[i].ref, var[i].alt) << "\", ";
       if (var[i].gt == 0) rfile << "\"hom. REF\", ";

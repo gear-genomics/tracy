@@ -178,7 +178,8 @@ namespace tracy
  
   template<typename TConfig, typename TAlign, typename TDecomp>
   inline bool
-  decomposeAlleles(TConfig const& c, TAlign const& align, BaseCalls& bc, TraceBreakpoint bp, ReferenceSlice& rs, TDecomp& dcp) {
+  decomposeAlleles(TConfig const& c, TAlign const& align, BaseCalls& bc, TraceBreakpoint bp, ReferenceSlice& rs, TDecomp& dcp, bool& decomposed) {
+    decomposed = true;
     int32_t ltrim = c.trimLeft;
     int32_t rtrim = c.trimRight;
     
@@ -325,6 +326,7 @@ namespace tracy
 	}
       } else {
 	std::cout << "No InDel detected, traverse the whole alignment." << std::endl;
+	decomposed = false;
 	// Traverse the whole alignment
 	//std::cerr << bc.primary << std::endl;
 	//std::cerr << bc.secondary << std::endl;

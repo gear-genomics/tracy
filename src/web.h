@@ -1,6 +1,7 @@
 #ifndef WEB_H
 #define WEB_H
 
+#include <chrono>
 #include <boost/tokenizer.hpp>
 #include <boost/asio.hpp>
 #include <boost/property_tree/ptree.hpp>
@@ -56,84 +57,128 @@ namespace tracy {
     }
   }
 
-  template<typename TConfig>
+  // HTTP GET with a timeout
   inline int32_t
-    variantsInRegion(TConfig const& c, std::string const& locus, std::string& respstr) {
+  _httpGet(std::string const& host, std::string const& path, std::string& body, int32_t const timeoutSec) {
     try {
-      boost::asio::io_context io_context;
+      boost::asio::io_context io;
+      tcp::resolver resolver(io);
+      tcp::socket socket(io);
+      boost::system::error_code ec;
+      bool timedOut = false;
+      auto runOp = [&]() {
+	io.restart();
+	io.run_for(std::chrono::seconds(timeoutSec));
+	if (!io.stopped()) {
+	  // Operation still pending, cancel it
+	  timedOut = true;
+	  boost::system::error_code ignored;
+	  socket.close(ignored);
+	  resolver.cancel();
+	  io.run();
+	}
+      };
 
       // Connection
-      std::string host(c.host);
-      tcp::resolver resolver(io_context);
-      auto endpoints = resolver.resolve(host, "http");
-      tcp::socket socket(io_context);
-      boost::asio::connect(socket, endpoints);
+      tcp::resolver::results_type endpoints;
+      resolver.async_resolve(host, "http", [&](boost::system::error_code const& e, tcp::resolver::results_type r) { ec = e; endpoints = r; });
+      runOp();
+      if ((timedOut) || (ec)) {
+	std::cerr << "Cannot resolve " << host << (timedOut ? " (timeout)" : "") << std::endl;
+	return 1;
+      }
+      boost::asio::async_connect(socket, endpoints, [&](boost::system::error_code const& e, tcp::endpoint const&) { ec = e; });
+      runOp();
+      if ((timedOut) || (ec)) {
+	std::cerr << "Cannot connect to " << host << (timedOut ? " (timeout)" : "") << std::endl;
+	return 1;
+      }
       
       // Request
-      boost::asio::streambuf request;
-      std::ostream request_stream(&request);
+      std::string request = "GET " + path + " HTTP/1.0\r\nHost: " + host + "\r\nAccept: application/json\r\nConnection: close\r\n\r\n";
+      boost::asio::async_write(socket, boost::asio::buffer(request), [&](boost::system::error_code const& e, std::size_t) { ec = e; });
+      runOp();
+      if ((timedOut) || (ec)) {
+	std::cerr << "Request to " << host << " failed" << (timedOut ? " (timeout)" : "") << std::endl;
+	return 1;
+      }
 
-      // Debug
-      request_stream << "GET " << "/overlap/region/" << c.annotate << "/" << locus << "?feature=variation; HTTP/1.0\r\n";
-      request_stream << "Host: " << host << "\r\n";
-      request_stream << "Accept: application/json\r\n";
-      request_stream << "Connection: close\r\n\r\n";
-      boost::asio::write(socket, request);
-      
-      // Respose
-      boost::asio::streambuf response;
-      boost::asio::read_until(socket, response, "\r\n");
-      
+      // Response until EOF
+      std::string resp;
+      std::vector<char> chunk(65536);
+      std::chrono::steady_clock::time_point readStart = std::chrono::steady_clock::now();
+      for(;;) {
+	std::size_t received = 0;
+	socket.async_read_some(boost::asio::buffer(chunk), [&](boost::system::error_code const& e, std::size_t n) { ec = e; received = n; });
+	runOp();
+	if (!timedOut) resp.append(chunk.data(), received);
+	if ((!timedOut) && (ec == boost::asio::error::eof)) break;
+	bool tooLong = (std::chrono::steady_clock::now() - readStart > std::chrono::seconds(300));
+	if ((timedOut) || (ec) || (tooLong)) {
+	  std::cerr << "Incomplete response from " << host << (((timedOut) || (tooLong)) ? " (timeout)" : "") << std::endl;
+	  return 1;
+	}
+      }
+
       // Check response
-      std::istream response_stream(&response);
-      std::string http_version;
-      response_stream >> http_version;
-      unsigned int status_code;
-      response_stream >> status_code;
-      std::string status_message;
-      std::getline(response_stream, status_message);
-      if ((!response_stream) || (http_version.substr(0, 5) != "HTTP/")) {
+      if (resp.substr(0, 5) != "HTTP/") {
 	std::cerr << "Invalid response" << std::endl;
 	return 1;
       }
-      if (status_code != 200) {
-	std::cerr << "Response returned with status code " << status_code << "\n";
+      std::size_t sp = resp.find(' ');
+      int32_t statusCode = 0;
+      if (sp != std::string::npos) statusCode = std::atoi(resp.c_str() + sp + 1);
+      if (statusCode != 200) {
+	std::cerr << "Response returned with status code " << statusCode << std::endl;
 	return 1;
       }
-      
-      // Response header
-      boost::system::error_code error;
-      boost::asio::read_until(socket, response, "\r\n\r\n");
-      std::string header;
-      while(std::getline(response_stream, header) && header != "\r") {
-	// Debug
-	//std::cerr << header << std::endl;
+      std::size_t hdrEnd = resp.find("\r\n\r\n");
+      if (hdrEnd == std::string::npos) {
+	std::cerr << "Invalid response" << std::endl;
+	return 1;
       }
-      
-      // Content
-      if (response.size() > 0) {
-	std::ostringstream rstream;
-	rstream << &response;
-	respstr += rstream.str();
-      }
-      
-      // Until EOF
-      while(boost::asio::read(socket, response, boost::asio::transfer_at_least(1), error)) {
-	if (response.size() > 0) {
-	  std::ostringstream rstream;
-	  rstream << &response;
-	  respstr += rstream.str();
-	}
-      }
-      if (error != boost::asio::error::eof) {
-	throw boost::system::system_error(error);
-      }
+      body = resp.substr(hdrEnd + 4);
     } catch (std::exception& e) {
       std::cerr << "Exception: " << e.what() << std::endl;
       return 1;
     }
-      
     return 0;
+  }
+
+  // Ensembl sequence names lack the chr prefix
+  inline std::string
+  _ensemblChrName(std::string const& chr) {
+    if ((chr == "chrM") || (chr == "chrMT")) return "MT";
+    if ((chr.size() > 3) && (chr.substr(0, 3) == "chr")) return chr.substr(3);
+    return chr;
+  }
+
+  // Check that the Ensembl assembly of the species matches the reference genome using the chromosome length
+  template<typename TConfig>
+  inline bool
+  assemblyMatches(TConfig const& c, std::string const& chr, int64_t const chrLen) {
+    std::string body;
+    if (_httpGet(c.host, "/info/assembly/" + c.annotate + "/" + _ensemblChrName(chr) + "?content-type=application/json", body, 20)) return false;
+    try {
+      auto j = nlohmann::json::parse(body);
+      int64_t ensLen = j.at("length");
+      if (ensLen != chrLen) {
+	std::cerr << "Warning: The reference genome differs from the current Ensembl assembly";
+	if (j.find("assembly_name") != j.end()) std::cerr << " (" << j["assembly_name"].get<std::string>() << ")";
+	std::cerr << ", " << chr << " has " << chrLen << "bp, Ensembl " << ensLen << "bp." << std::endl;
+	return false;
+      }
+    } catch (std::exception& e) {
+      std::cerr << "Warning: Ensembl assembly information cannot be parsed: " << e.what() << std::endl;
+      return false;
+    }
+    return true;
+  }
+
+  template<typename TConfig>
+  inline int32_t
+  variantsInRegion(TConfig const& c, std::string const& locus, std::string& respstr) {
+    return _httpGet(c.host, "/overlap/region/" + c.annotate + "/" + locus + "?feature=variation;content-type=application/json", respstr, 20);
   }
 
   inline void
@@ -141,7 +186,7 @@ namespace tracy {
     for(uint32_t i = 0; i < var.size(); ++i) {
       for(uint32_t j = 0; j < kv.size(); ++j) {
 	if (var[i].pos == kv[j].pos) {
-	  if (var[i].chr == kv[j].chr) {
+	  if (_ensemblChrName(var[i].chr) == kv[j].chr) {
 	    // Debug
 	    //std::cout << var[i].ref << ',' << var[i].alt << std::endl;
 	    //for(uint32_t k = 0; k < kv[j].alleles.size(); ++k) {

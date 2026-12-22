@@ -66,7 +66,7 @@ namespace tracy
   loadSingleFasta(std::string const& filename, std::string& faname, std::string& seq) {
     faname = "";
     std::string tmpfasta = "";
-    std::ifstream fafile(filename.c_str());
+    std::ifstream fafile(filename.c_str(), std::ios::binary | std::ios::in);
     if (!fafile.good()) {
       std::cerr << "FASTA file cannot be opened!" << std::endl;
       return false;
@@ -74,7 +74,7 @@ namespace tracy
     bool seenHeader = false;
     if (fafile.good()) {
       std::string line;
-      while(std::getline(fafile, line)) {
+      while(_getTextLine(fafile, line)) {
 	if (!line.empty()) {
 	  if (line[0] == '>') {
 	    if (seenHeader) {

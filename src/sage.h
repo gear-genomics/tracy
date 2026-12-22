@@ -115,6 +115,7 @@ namespace tracy {
     if ((vm.count("help")) || (!vm.count("input-file"))) {
       std::cout << "Usage: tracy " << argv[0] << " [OPTIONS] -r genome.fa trace.ab1" << std::endl;
       std::cout << visible_options << "\n";
+      if (vm.count("help")) return 0;
       return -1;
     }
     if (c.maxindel < 1) c.maxindel = 1;
@@ -322,6 +323,11 @@ namespace tracy {
     typedef boost::multi_array<char, 2> TAlign;
     TAlign final;
     int32_t score = gotoh(fulltraceprofile, referenceprofile, final, semiglobal, c.aliscore);
+    // The alignment needs a contiguous stretch that clearly matches the reference
+    if (bestLocalSegmentScore(final, c.aliscore) < 30 * c.aliscore.match) {
+      std::cerr << "Alignment of trace to reference failed! Trace and reference do not share a significant match." << std::endl;
+      return -1;
+    }
     // Debug Alignment
     //for(uint32_t i = 0; i<final.shape()[0]; ++i) {
     //for(uint32_t j = 0; j<final.shape()[1]; ++j) std::cerr << final[i][j];

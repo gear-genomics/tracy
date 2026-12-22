@@ -62,7 +62,7 @@ namespace tracy {
   updateDistanceMatrix(TDistArray& d, TPhylogeny const& p, TDIndex num, TDIndex& dI, TDIndex& dJ) {
     for (TDIndex i = 0; i < num; ++i) 
       if (p[i][0] == -1) 
-	d[i][num] = (((dI < i) ? d[dI][i] : d[i][dI]) + ((dJ < i) ? d[dJ][i] : d[i][dJ])) / 2;
+	d[i][num] = std::max(((dI < i) ? d[dI][i] : d[i][dI]), ((dJ < i) ? d[dJ][i] : d[i][dJ]));
     for (TDIndex i = 0; i<dI; ++i) d[i][dI] = -1;
     for (TDIndex i = dI+1; i<num+1; ++i) d[dI][i] = -1;
     for (TDIndex i = 0; i<dJ; ++i) d[i][dJ] = -1;
@@ -114,6 +114,28 @@ namespace tracy {
       // Profile-to-profile alignment
       TAlign alignNew;
       gotoh(prof1, prof2, alignNew, endFreeAlign, c.aliscore);
+
+      // The two groups need a true overlap, otherwise keep the larger group only
+      int32_t numAligned = 0;
+      int32_t numMatch = 0;
+      for(uint32_t j = 0; j < alignNew.shape()[1]; ++j) {
+	if ((alignNew[0][j] != '-') && (alignNew[1][j] != '-')) {
+	  ++numAligned;
+	  if (alignNew[0][j] == alignNew[1][j]) ++numMatch;
+	}
+      }
+      if ((numAligned <= 25) || ((double) numMatch < c.matchFraction * (double) numAligned)) {
+	if (align1.shape()[0] >= align2.shape()[0]) {
+	  overwriteArray(align1, align);
+	  copyProfile(prof1, prof);
+	  sidx = sidx1;
+	} else {
+	  overwriteArray(align2, align);
+	  copyProfile(prof2, prof);
+	  sidx = sidx2;
+	}
+	return;
+      }
 
       // Debug profile alignment
       //std::cerr << "Profile alignment" << std::endl;
@@ -194,13 +216,22 @@ namespace tracy {
     TAIndex j = 0;
     std::vector<char> cons(align.shape()[1], '-');
     std::vector<char> qual(align.shape()[1], '#');
-    int32_t totCount = align.shape()[0] - getRidOffRef;
     int32_t qualval = 33;
+    // Leading/trailing columns are skipped until the min. coverage is reached
+    int32_t firstCalled = -1;
+    int32_t lastCalled = -1;
+    for(int32_t k = 0; k < (int32_t) cov.size(); ++k) {
+      if ((cov[k] >= 1) && (cov[k] >= covThreshold)) {
+	if (firstCalled == -1) firstCalled = k;
+	lastCalled = k;
+      }
+    }
+    TAIndex refRow = (TAIndex) align.shape()[0] - 1;
     for(typename TCoverage::const_iterator itCov = cov.begin(); itCov != cov.end(); ++itCov, ++j) {
-      int32_t maxIdx = 4;  // Leading/trailing gaps until min. coverage is reached
-      int32_t maxCount = 0;
-      if ((*itCov >= 1) && (*itCov >= covThreshold)) {
-	// Get consensus letter
+      int32_t maxIdx = 4;
+      bool inside = ((firstCalled != -1) && ((int32_t) j >= firstCalled) && ((int32_t) j <= lastCalled));
+      if ((inside) && (*itCov >= 1)) {
+	// Get consensus letter, N and other ambiguity codes do not vote
 	std::vector<int32_t> count(5, 0); // ACGT-
 	for(TAIndex i = 0; (i < ((TAIndex) align.shape()[0] - getRidOffRef)); ++i) {
 	  if (fl[i][j]) {
@@ -208,24 +239,35 @@ namespace tracy {
 	    else if ((align[i][j] == 'C') || (align[i][j] == 'c')) ++count[1];
 	    else if ((align[i][j] == 'G') || (align[i][j] == 'g')) ++count[2];
 	    else if ((align[i][j] == 'T') || (align[i][j] == 't')) ++count[3];
-	    else ++count[4];
+	    else if (align[i][j] == '-') ++count[4];
 	  }
 	}
-	maxIdx = 0;
-	maxCount = count[0];
-	for(uint32_t i = 1; i<5; ++i) {
-	  if (count[i] > maxCount) {
-	    maxCount = count[i];
-	    maxIdx = i;
-	  }
+	int32_t maxBase = 0;
+	int32_t numBest = 0;
+	int32_t bestBase = 0;
+	for(uint32_t i = 0; i<4; ++i) {
+	  if (count[i] > maxBase) {
+	    maxBase = count[i];
+	    bestBase = i;
+	    numBest = 1;
+	  } else if ((count[i] == maxBase) && (maxBase > 0)) ++numBest;
 	}
-	qualval = 47 + maxCount * 10 / totCount;
+	if (count[4] > maxBase) maxIdx = 4;   // Gap needs a strict majority
+	else if ((maxBase == 0) || (numBest > 1)) maxIdx = 5;  // No base call or tie between different bases
+	else {
+	  maxIdx = bestBase;
+	  qualval = 47 + maxBase * 10 / (*itCov);
+	}
+      } else if ((inside) && (ignoreLast) && (align[refRow][j] != '-')) {
+	// Reference position without trace coverage
+	maxIdx = 5;
       }
       switch (maxIdx) {
       case 0: cons[j] = 'A'; qual[j] = (char) qualval; break;
       case 1: cons[j] = 'C'; qual[j] = (char) qualval; break;
       case 2: cons[j] = 'G'; qual[j] = (char) qualval; break;
       case 3: cons[j] = 'T'; qual[j] = (char) qualval; break;
+      case 5: cons[j] = 'N'; qual[j] = '!'; break;
       default: break;
       }
     }
@@ -240,96 +282,135 @@ namespace tracy {
 
 
 
+  // Overlap of two trace profiles
+  template<typename TConfig, typename TProfile>
+  inline int32_t
+  _validOverlapScore(TConfig const& c, TProfile const& p1, TProfile const& p2) {
+    AlignConfig<true, true> alignconf;
+    int32_t gs = gotohScore(p1, p2, alignconf, c.aliscore);
+    if (gs < 5 * c.aliscore.match) return 0;
+    boost::multi_array<char, 2> seqAlign;
+    gotoh(p1, p2, seqAlign, alignconf, c.aliscore);
+    int32_t numAligned = 0;
+    int32_t numMatch = 0;
+    for(uint32_t k = 0; k < seqAlign.shape()[1]; ++k) {
+      if ((seqAlign[0][k] != '-') && (seqAlign[1][k] != '-')) {
+	++numAligned;
+	if (seqAlign[0][k] == seqAlign[1][k]) ++numMatch;
+      }
+    }
+    int32_t minSize = std::min(p1.shape()[1], p2.shape()[1]);
+    // At least 10% overlap
+    if ((numAligned > 25) && ((double) numAligned > 0.1 * (double) minSize) && ((double) numMatch >= c.matchFraction * (double) numAligned)) return gs;
+    return 0;
+  }
+
+  inline uint32_t
+  _layoutFind(std::vector<uint32_t>& parent, std::vector<uint8_t>& parity, uint32_t const x) {
+    // Returns the root, parity[x] is updated to the orientation relative to the root
+    if (parent[x] == x) return x;
+    uint32_t root = _layoutFind(parent, parity, parent[x]);
+    parity[x] ^= parity[parent[x]];
+    parent[x] = root;
+    return root;
+  }
+
+  // Overlap layout
   template<typename TConfig, typename TSeqProfiles>
   inline void
-  revSeqBasedOnDist(TConfig const& c, TSeqProfiles& seq, std::vector<bool>& fwd) {
+  overlapLayout(TConfig const& c, TSeqProfiles& seq, std::vector<bool>& fwd, std::vector<bool>& keep, boost::multi_array<int32_t, 2>& pairScore) {
     typedef typename TSeqProfiles::value_type TProfile;
-    
-    // Compute distance matrix
-    int32_t totalScore = 0;
-    typedef boost::multi_array<int32_t, 2> TDistArray;
-    typedef typename TDistArray::index TDIndex;
-    TDIndex num = seq.size();
-    TDistArray d(boost::extents[num][num]);
-    for (TDIndex i = 0; i<num; ++i) {
-      d[i][i] = 0;
-      for (TDIndex j = i+1; j<num; ++j) {
-	AlignConfig<true, true> alignconf;
-	d[i][j] = gotohScore(seq[i], seq[j], alignconf, c.aliscore);
-	d[j][i] = d[i][j];
-	totalScore += d[i][j];
+    uint32_t num = seq.size();
+    fwd.assign(num, true);
+    keep.assign(num, false);
+    pairScore.resize(boost::extents[num][num]);
+
+    // Reverse complements
+    std::vector<TProfile> rev(num);
+    for(uint32_t i = 0; i < num; ++i) reverseComplementProfile(seq[i], rev[i]);
+
+    // Pairwise overlaps in both relative orientations
+    typedef boost::multi_array<int32_t, 2> TScoreMat;
+    TScoreMat same(boost::extents[num][num]);
+    TScoreMat opp(boost::extents[num][num]);
+    typedef std::pair<int32_t, std::pair<uint32_t, uint32_t> > TEdge;
+    std::vector<TEdge> edges;
+    for(uint32_t i = 0; i < num; ++i) {
+      for(uint32_t j = 0; j < num; ++j) {
+	same[i][j] = 0;
+	opp[i][j] = 0;
+	pairScore[i][j] = 0;
       }
     }
-    // Debug: Initial score
-    //std::cerr << "Score: " << totalScore << std::endl;
-
-    // Optimize fwd-rev X-times
-    bool iterateScore = true;
-    int32_t updatedScore = 0;
-    while (iterateScore) {
-      // Get quality
-      typedef std::pair<int32_t, int32_t> TSeqScore;
-      std::vector<TSeqScore> seqQuality;
-      for (TDIndex i = 0; i<num; ++i) {
-	int32_t rowSum = 0;
-	for (TDIndex j = 0; j<num; ++j) {
-	  rowSum += d[i][j];
-	}
-	seqQuality.push_back(std::make_pair(rowSum, i));
-      }
-      // Sort by worst sequence
-      std::sort(seqQuality.begin(), seqQuality.end());
-
-      // Update scores
-      for(uint32_t k = 0; k<seqQuality.size(); ++k) {
-	TProfile s;
-        reverseComplementProfile(seq[seqQuality[k].second], s);
-	std::vector<int32_t> newD(num, 0);
-	int32_t scoreSum = 0;
-	int32_t oldScoreSum = 0;
-	for (TDIndex i = 0; i<num; ++i) {
-	  if (i != seqQuality[k].second) {
-	    AlignConfig<true, true> alignconf;
-	    newD[i] = gotohScore(seq[i], s, alignconf, c.aliscore);
-	    oldScoreSum += d[i][seqQuality[k].second];
-	    scoreSum += newD[i];
-	  }
-	}
-	if (scoreSum >= oldScoreSum) {
-	  seq[seqQuality[k].second] = s;
-	  fwd[seqQuality[k].second] = (!fwd[seqQuality[k].second]);
-	  for (TDIndex i = 0; i<num; ++i) {
-	    d[i][seqQuality[k].second] = newD[i];
-	    d[seqQuality[k].second][i] = d[i][seqQuality[k].second];
-	  }
-	}
-
-	// Updated Score
-	updatedScore = 0;
-	for (TDIndex i = 0; i<num; ++i) {
-	  for (TDIndex j = 0; j<num; ++j) {
-	    updatedScore += d[i][j];
-	  }
-	}
+    for(uint32_t i = 0; i < num; ++i) {
+      for(uint32_t j = i + 1; j < num; ++j) {
+	same[i][j] = _validOverlapScore(c, seq[i], seq[j]);
+	opp[i][j] = _validOverlapScore(c, seq[i], rev[j]);
+	same[j][i] = same[i][j];
+	opp[j][i] = opp[i][j];
+	int32_t best = std::max(same[i][j], opp[i][j]);
+	if (best > 0) edges.push_back(std::make_pair(best, std::make_pair(i, j)));
 	std::cout << "." << std::flush;
       }
-      
-      // Updated score
-      updatedScore = 0;
-      for (TDIndex i = 0; i<num; ++i) {
-	for (TDIndex j = 0; j<num; ++j) {
-	  updatedScore += d[i][j];
-	}
-      }
-      if (totalScore < updatedScore) totalScore = updatedScore;
-      else iterateScore = false;
     }
     std::cout << std::endl;
+
+    // Maximum spanning forest with relative orientations
+    std::sort(edges.begin(), edges.end(), std::greater<TEdge>());
+    std::vector<uint32_t> parent(num);
+    std::vector<uint8_t> parity(num, 0);
+    for(uint32_t i = 0; i < num; ++i) parent[i] = i;
+    for(uint32_t e = 0; e < edges.size(); ++e) {
+      uint32_t i = edges[e].second.first;
+      uint32_t j = edges[e].second.second;
+      uint8_t flip = (opp[i][j] > same[i][j]) ? 1 : 0;
+      uint32_t ri = _layoutFind(parent, parity, i);
+      uint32_t rj = _layoutFind(parent, parity, j);
+      if (ri != rj) {
+	parent[rj] = ri;
+	parity[rj] = parity[i] ^ parity[j] ^ flip;
+      }
+    }
+
+    // Largest group of connected traces
+    std::vector<uint32_t> root(num);
+    std::vector<uint32_t> groupSize(num, 0);
+    for(uint32_t i = 0; i < num; ++i) {
+      root[i] = _layoutFind(parent, parity, i);
+      ++groupSize[root[i]];
+    }
+    uint32_t bestRoot = root[0];
+    for(uint32_t i = 0; i < num; ++i) {
+      if (groupSize[root[i]] > groupSize[bestRoot]) bestRoot = root[i];
+    }
+
+    // Orientation, the first trace of the group defines the forward strand
+    uint8_t refParity = 0;
+    for(uint32_t i = 0; i < num; ++i) {
+      if (root[i] == bestRoot) {
+	refParity = parity[i];
+	break;
+      }
+    }
+    for(uint32_t i = 0; i < num; ++i) {
+      keep[i] = (root[i] == bestRoot);
+      if (parity[i] != refParity) {
+	fwd[i] = false;
+	seq[i] = rev[i];
+      }
+    }
+
+    // Overlap scores consistent with the layout
+    for(uint32_t i = 0; i < num; ++i) {
+      for(uint32_t j = 0; j < num; ++j) {
+	if ((i != j) && (keep[i]) && (keep[j])) pairScore[i][j] = (fwd[i] == fwd[j]) ? same[i][j] : opp[i][j];
+      }
+    }
   }
 
   template<typename TConfig, typename TSeqProfiles, typename TAlign>
   inline void
-  msa(TConfig const& c, TSeqProfiles const& sps, TAlign& align, std::vector<uint32_t>& seqidx) {
+  msa(TConfig const& c, TSeqProfiles const& sps, boost::multi_array<int32_t, 2> const& pairScore, TAlign& align, std::vector<uint32_t>& seqidx) {
     typedef typename TSeqProfiles::value_type TProfile;
     
     // Compute distance matrix
@@ -340,7 +421,11 @@ namespace tracy {
     for (TDIndex i = 0; i<(2*num+1); ++i) 
       for (TDIndex j = i+1; j<(2*num+1); ++j) 
 	d[i][j]=-1;
-    distanceMatrix(c, sps, d);
+    if (pairScore.shape()[0] == (std::size_t) num) {
+      // Use the validated overlap scores
+      for (TDIndex i = 0; i < num; ++i)
+	for (TDIndex j = i+1; j < num; ++j) d[i][j] = pairScore[i][j];
+    } else distanceMatrix(c, sps, d);
 
     // UPGMA
     typedef boost::multi_array<int, 2> TPhylogeny;

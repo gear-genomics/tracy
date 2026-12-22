@@ -65,7 +65,7 @@ namespace tracy
       ifile.close();
       if (((uint8_t)fcode[0] == (uint8_t)0x1f) && ((uint8_t)fcode[1] == (uint8_t)0x8b)) return 0; // Gzipped fasta, big reference genome
       else if (traceFormat(path) >= 0) return 2; // Trace file
-      else if (fcode[0] == '>') return 1; // Single-fasta file
+      else if (_isFastaFile(path)) return 1; // Single-fasta file
     }
     return -1;
   }
@@ -123,7 +123,7 @@ namespace tracy
 	rs.refslice = wtbc.primary;
 	construct_im(fm_index, rs.refslice.c_str(), 1);
       }
-      else if (fcode[0] == '>') {
+      else if (_isFastaFile(c.genome.string())) {
 	rs.filetype = 1;
 	
 	// Single FASTA file
@@ -131,10 +131,10 @@ namespace tracy
 	std::string tmpfasta = "";
 	boost::posix_time::ptime now = boost::posix_time::second_clock::local_time();
 	std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Load FASTA reference" << std::endl;
-	std::ifstream fafile(c.genome.string().c_str());
+	std::ifstream fafile(c.genome.string().c_str(), std::ios::binary | std::ios::in);
 	if (fafile.good()) {
 	  std::string line;
-	  while(std::getline(fafile, line)) {
+	  while(_getTextLine(fafile, line)) {
 	    if (!line.empty()) {
 	      if (line[0] == '>') {
 		if (!rs.chr.empty()) {
@@ -258,9 +258,16 @@ namespace tracy
 	return false;
       }
       seqlen.resize(faidx_nseq(fai));
+      uint64_t genomeSize = 1;   // Index terminator
       for(int32_t refIndex = 0; refIndex < faidx_nseq(fai); ++refIndex) {
 	std::string seqname(faidx_iseq(fai, refIndex));
 	seqlen[refIndex] = faidx_seq_len(fai, seqname.c_str()) + 1;
+	genomeSize += seqlen[refIndex];
+      }
+      if ((uint64_t) fm_index.size() != genomeSize) {
+	std::cerr << "Reference genome index does not match the reference genome (index: " << fm_index.size() << " characters, genome: " << genomeSize << "). Please rebuild the index using tracy index --force!" << std::endl;
+	fai_destroy(fai);
+	return false;
       }
     }
 
@@ -322,7 +329,7 @@ namespace tracy
     int64_t anchorPos = bestPos + (int64_t) bestOff;
     for(; ((refIndex < seqlen.size()) && (anchorPos >= cumsum + seqlen[refIndex])); ++refIndex) cumsum += seqlen[refIndex];
     if (refIndex >= seqlen.size()) {
-      std::cerr << "Reference genome index does not match the reference genome. Please rebuild the index using tracy index!" << std::endl;
+      std::cerr << "Reference genome index does not match the reference genome. Please rebuild the index using tracy index --force!" << std::endl;
       if (fai != NULL) fai_destroy(fai);
       return false;
     }

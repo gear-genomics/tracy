@@ -16,6 +16,7 @@ namespace tracy {
   struct IndigoConfig {
     bool callvariants;
     bool annotatevariants;
+    bool decompFailed;
     uint16_t linelimit;
     uint16_t trimLeft;
     uint16_t trimRight;
@@ -41,6 +42,7 @@ namespace tracy {
 
   int indigo(int argc, char** argv) {
     IndigoConfig c;
+    c.decompFailed = false;
   
     // Parameter
     boost::program_options::options_description generic("Generic options");
@@ -98,6 +100,7 @@ namespace tracy {
     if ((vm.count("help")) || (!vm.count("input-file"))) {
       std::cout << "Usage: tracy " << argv[0] << " [OPTIONS] trace.ab1" << std::endl;
       std::cout << visible_options << "\n";
+      if (vm.count("help")) return 0;
       return -1;
     }
     if (c.maxindel < 1) c.maxindel = 1;
@@ -207,6 +210,7 @@ namespace tracy {
     // Identify position of indel shift in Sanger trace
     TraceBreakpoint bp;
     findBreakpoint(trimmedtrace, bp);
+    TraceBreakpoint signalbp = bp;
 
     // Load reference
     ReferenceSlice rs;
@@ -316,8 +320,10 @@ namespace tracy {
     double seqsize = trimmedtrace.shape()[1];
     double matchFraction = 0.35;
     double scoreThreshold = seqsize * matchFraction * c.aliscore.match + seqsize * (1 - matchFraction) * c.aliscore.mismatch;
+    int32_t minSegmentScore = 30 * c.aliscore.match;
+    bool significantMatch = (bestLocalSegmentScore(align, c.aliscore) >= minSegmentScore);
     if (aliTrimScore <= scoreThreshold) {
-      std::cerr << "Alignment of trace to reference failed!" << std::endl;
+      std::cerr << "Alignment of trace to reference failed! Trace and reference do not share a significant match." << std::endl;
       return -1;
     }
     
@@ -350,7 +356,10 @@ namespace tracy {
     typedef std::pair<int32_t, int32_t> TIndelError;
     typedef std::vector<TIndelError> TDecomposition;
     TDecomposition dcp;
-    if (!decomposeAlleles(c, align, bc, bp, rs, dcp)) return -1;
+    bool decomposed = true;
+    if (!decomposeAlleles(c, align, bc, bp, rs, dcp, decomposed)) return -1;
+    c.decompFailed = ((signalbp.indelshift) && (!decomposed));
+    if (c.decompFailed) std::cerr << "Warning: Overlapping trace signals were detected but could not be decomposed into two alleles. Variant calls in that trace region are flagged as DecompFailed!" << std::endl;
     writeDecomposition(c.outprefix + ".decomp", dcp);
 
     // Generate plain nucleotide sequence for second allele
@@ -376,7 +385,6 @@ namespace tracy {
     typedef boost::multi_array<char, 2> TAlign;
     TAlign final1;
     int32_t a1Score = gotoh(pri, allele1.refslice, final1, semiglobal, c.aliscore);
-    plotAlignment(c.outprefix + ".align1", final1, allele1, 1, a1Score, a1a2, c.linelimit);
 
     // Allele2
     TAlign alignSecondary;
@@ -387,6 +395,13 @@ namespace tracy {
     trimReferenceSlice(c, alignSecondary, allele2);
     TAlign final2;
     int32_t a2Score = gotoh(sec, allele2.refslice, final2, semiglobal, c.aliscore);
+
+    // One of the decomposed alleles needs a contiguous stretch that clearly matches the reference
+    if ((!significantMatch) && (std::max(bestLocalSegmentScore(final1, c.aliscore), bestLocalSegmentScore(final2, c.aliscore)) < 50 * c.aliscore.match)) {
+      std::cerr << "Alignment of trace to reference failed! Trace and reference do not share a significant match." << std::endl;
+      return -1;
+    }
+    plotAlignment(c.outprefix + ".align1", final1, allele1, 1, a1Score, a1a2, c.linelimit);
     plotAlignment(c.outprefix + ".align2", final2, allele2, 2, a2Score, a1a2, c.linelimit);
 
     // Allele1 vs. Allele2
@@ -434,20 +449,41 @@ namespace tracy {
 	gotoh(revSec, allele2Rev.refslice, final2Rev, semiglobal, c.aliscore);
 	callVariants(final2Rev, allele2Rev, var);
       }
+      mergeComplexVariants(var);
 	
+      // Flag variants in the undecomposed trace region
+      if (c.decompFailed) {
+	for(uint32_t i = 0; i < var.size(); ++i) {
+	  int32_t tracepos = rs.forward ? (var[i].basenum - 1) : ((int32_t) pri.size() - var[i].basenum);
+	  if (signalbp.traceleft) {
+	    if (tracepos >= (int32_t) signalbp.breakpoint) var[i].lowconf = true;
+	  } else {
+	    if (tracepos < (int32_t) signalbp.breakpoint) var[i].lowconf = true;
+	  }
+	}
+      }
+
       if ((c.annotatevariants) && (rs.filetype == 0)) {
 	now = boost::posix_time::second_clock::local_time();
 	std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Variant Annotation (" << c.annotate << ")" << std::endl;
-	std::string region = rs.chr + ":" + boost::lexical_cast<std::string>(rs.pos) + "-" + boost::lexical_cast<std::string>(rs.pos + rs.refslice.size());
+	// Chromosome length of the reference genome
+	int64_t chrLen = -1;
+	faidx_t* fai = fai_load(c.genome.string().c_str());
+	if (fai != NULL) {
+	  chrLen = faidx_seq_len(fai, rs.chr.c_str());
+	  fai_destroy(fai);
+	}
+	std::string region = _ensemblChrName(rs.chr) + ":" + boost::lexical_cast<std::string>(rs.pos + 1) + "-" + boost::lexical_cast<std::string>(rs.pos + rs.refslice.size());
 	std::string response;
-	if (!variantsInRegion(c, region, response)) {
+	bool annotated = false;
+	if ((chrLen > 0) && (assemblyMatches(c, rs.chr, chrLen)) && (!variantsInRegion(c, region, response))) {
 	  std::vector<KnownVariation> kv;
 	  int32_t numVar = parseKnownVariants(response, kv);
-	  if (numVar > 0) {
-	    annotateVariants(kv, var);
-	  }
-	} else {
-	  std::cerr << "Warning: Variant annotation failed." << std::endl;
+	  if (numVar > 0) annotateVariants(kv, var);
+	  annotated = true;
+	}
+	if (!annotated) {
+	  std::cerr << "Warning: Variant annotation failed, variant identifiers are not available." << std::endl;
 	  c.annotatevariants = false;
 	}	  
       }

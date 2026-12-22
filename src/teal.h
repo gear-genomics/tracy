@@ -56,6 +56,7 @@ namespace tracy {
     if ((vm.count("help")) || (!vm.count("input-file"))) {
       std::cout << "Usage: tracy " << argv[0] << " [OPTIONS] trace.ab1" << std::endl;
       std::cout << visible_options << "\n";
+      if (vm.count("help")) return 0;
       return -1;
     }
     
@@ -120,7 +121,7 @@ namespace tracy {
       if (c.format == "tsv") traceTxtOut(c.outfile.string(), bc, tr, c.trimLeft, c.trimRight);
       else if (c.format == "fasta") traceFastaOut(c, bc, tr);
       else if (c.format == "fastq") traceFastqOut(c, bc, tr);
-      else traceJsonOut(c.outfile.string(), bc, tr);
+      else traceJsonOut(c.outfile.string(), bc, tr, c.trimLeft, c.trimRight);
     }
 
     // End

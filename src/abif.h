@@ -267,13 +267,8 @@ iupac(char const one, char const two) {
     std::vector<int32_t> penalty(bc.secondary.size(), 0);
     findBestTraceSection(bc, penalty, win);
 
-    // Rescale estimated penalties
-    int32_t maxVal = 0;
-    for(uint32_t i = 0; i < penalty.size(); ++i) {
-      if (penalty[i] >= maxVal) maxVal = penalty[i];
-    }
-    double scaling = 0;
-    if (maxVal > 0) scaling = 60.0 / (double) maxVal;
+    // Fixed penalty scale so that qualities are comparable across traces
+    double scaling = 5.0;
     for(uint32_t i = 0; i < penalty.size(); ++i) {
       int32_t newVal = int(60.0 - scaling * (double) penalty[i]);
       if (newVal < 0) newVal = 0;
@@ -321,6 +316,45 @@ _validRange(std::size_t const bufsize, int64_t const pos, int64_t const len) {
 
 // Valid trace?
 inline bool
+_getTextLine(std::istream& in, std::string& line) {
+  line.clear();
+  std::streambuf* sb = in.rdbuf();
+  bool any = false;
+  for(;;) {
+    int ch = sb->sbumpc();
+    if (ch == std::char_traits<char>::eof()) {
+      if (!any) in.setstate(std::ios::eofbit | std::ios::failbit);
+      break;
+    }
+    any = true;
+    if (ch == '\n') break;
+    if (ch == '\r') {
+      if (sb->sgetc() == '\n') sb->sbumpc();
+      break;
+    }
+    line.push_back((char) ch);
+  }
+  if ((line.size() >= 3) && ((uint8_t) line[0] == 0xEF) && ((uint8_t) line[1] == 0xBB) && ((uint8_t) line[2] == 0xBF)) line.erase(0, 3);
+  return any;
+}
+
+inline bool
+_isFastaFile(std::string const& path) {
+  std::ifstream f(path.c_str(), std::ios::binary | std::ios::in);
+  if (!f.is_open()) return false;
+  char buf[4096];
+  f.read(buf, 4096);
+  std::streamsize n = f.gcount();
+  std::streamsize i = 0;
+  if ((n >= 3) && ((uint8_t) buf[0] == 0xEF) && ((uint8_t) buf[1] == 0xBB) && ((uint8_t) buf[2] == 0xBF)) i = 3;
+  for(; i < n; ++i) {
+    if ((buf[i] == '\n') || (buf[i] == '\r') || (buf[i] == ' ') || (buf[i] == '\t')) continue;
+    return (buf[i] == '>');
+  }
+  return false;
+}
+
+inline bool
 _validateTrace(Trace& tr) {
   if (tr.traceACGT.size() != 4) {
     std::cerr << "Trace file lacks signal channels!" << std::endl;
@@ -331,6 +365,10 @@ _validateTrace(Trace& tr) {
       std::cerr << "Trace file has missing or inconsistent signal channels!" << std::endl;
       return false;
     }
+  }
+  if (tr.basecallpos.size() > 30000) {
+    std::cerr << "Trace file has more than 30,000 basecalls, this is not a Sanger chromatogram!" << std::endl;
+    return false;
   }
   if (tr.basecallpos.empty()) {
     std::cerr << "File lacks basecalls!" << std::endl;

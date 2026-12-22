@@ -392,6 +392,7 @@ namespace tracy {
     if ((vm.count("help")) || (!vm.count("input-file"))) {
       std::cout << "Usage: tracy " << argv[0] << " [OPTIONS] trace1.ab1 trace2.ab1" << std::endl;
       std::cout << visible_options << "\n";
+      if (vm.count("help")) return 0;
       return -1;
     }
 
@@ -555,7 +556,7 @@ namespace tracy {
     }
     double matchFrac = numAligned ? (double) numMatch / (double) numAligned : 0.0;
     if ((numAligned < c.minOverlap) || (matchFrac < c.matchFraction)) {
-      std::cerr << "Error: No sufficient trace overlap!" << std::endl;
+      std::cerr << "Error: No sufficient trace overlap (" << numAligned << " aligned bases, " << (int32_t) (matchFrac * 100) << "% identity)!" << std::endl;
       return 1;
     }
     // Debug Alignment

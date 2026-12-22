@@ -110,8 +110,9 @@ namespace tracy
     } else {
       typedef typename TProfile::index TPIndex;
       float score = 0;
-      for(TPIndex k1 = 0; k1<5; ++k1) 
-	for(TPIndex k2 = 0; k2<5; ++k2) 
+      // Only A, C, G and T are scored, N is neutral
+      for(TPIndex k1 = 0; k1<4; ++k1) 
+	for(TPIndex k2 = 0; k2<4; ++k2) 
 	  score += p1[k1][row] * p2[k2][col] * ( (k1 == k2) ? sc.match : sc.mismatch );
       return ((int) score);
     }
@@ -251,6 +252,30 @@ namespace tracy
     }
   }
 
+  // Best-scoring segment
+  template<typename TAlign, typename TScore>
+  inline int32_t
+  bestLocalSegmentScore(TAlign const& align, TScore const& sc) {
+    int32_t best = 0;
+    int32_t run = 0;
+    bool ingap = false;
+    for(uint32_t j = 0; j < align.shape()[1]; ++j) {
+      if ((align[0][j] == '-') || (align[1][j] == '-')) {
+	if (!ingap) run += sc.go;
+	run += sc.ge;
+	ingap = true;
+      } else {
+	ingap = false;
+	if ((align[0][j] == 'N') || (align[1][j] == 'N')) run += 0;  // Neutral as in the alignment itself
+	else if (align[0][j] == align[1][j]) run += sc.match;
+	else run += sc.mismatch;
+      }
+      if (run < 0) run = 0;
+      if (run > best) best = run;
+    }
+    return best;
+  }
+
   template<typename TProfile>
   inline char
   _profileConsChar(TProfile const& p, std::size_t const pos) {
@@ -262,6 +287,7 @@ namespace tracy
 	maxidx = k;
       }
     }
+    if (maxval <= 0) return 'N';  // Column without any signal
     if (maxidx == 0) return 'A';
     else if (maxidx == 1) return 'C';
     else if (maxidx == 2) return 'G';

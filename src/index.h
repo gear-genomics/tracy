@@ -20,6 +20,7 @@
 #include <boost/iostreams/filter/zlib.hpp>
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/filesystem.hpp>
+#include <htslib/faidx.h>
 
 using namespace sdsl;
 
@@ -39,6 +40,7 @@ namespace tracy
     generic.add_options()
       ("help,?", "show help message")
       ("output,o", boost::program_options::value<boost::filesystem::path>(&c.outfile)->default_value("genome.fm9"), "output file")
+      ("force,f", "rebuild an existing index")
       ;
     
     boost::program_options::options_description hidden("Hidden options");
@@ -61,13 +63,17 @@ namespace tracy
     if ((vm.count("help")) || (!vm.count("input-file"))) {
       std::cout << "Usage: tracy " << argv[0] << " [OPTIONS] genome.fa.gz" << std::endl;
       std::cout << visible_options << "\n";
+      if (vm.count("help")) return 0;
       return -1;
     }
 
     // Set default output
-    if (vm["output"].defaulted()) {
-      c.outfile = c.genome.parent_path() / boost::filesystem::path(c.genome.stem().string() + ".fm9");
+    boost::filesystem::path expectedIndex = c.genome.parent_path() / boost::filesystem::path(c.genome.stem().string() + ".fm9");
+    if (vm["output"].defaulted()) c.outfile = expectedIndex;
+    else if (c.outfile.filename() != expectedIndex.filename()) {
+      std::cerr << "Warning: tracy expects the index of " << c.genome.filename().string() << " next to the genome as " << expectedIndex.filename().string() << ", " << c.outfile.filename().string() << " will not be found." << std::endl;
     }
+    bool forceRebuild = (vm.count("force") > 0);
 
     // Show cmd
     boost::posix_time::ptime now = boost::posix_time::second_clock::local_time();
@@ -89,9 +95,24 @@ namespace tracy
 	boost::filesystem::path dumpfile(c.outfile.string() + ".dump");
 	std::string index_file = c.outfile.string();
 	
-	// Load FM index
+	// Load FM index and check that it belongs to this genome
 	now = boost::posix_time::second_clock::local_time();
-	if (!load_from_checked_file(fm_index, index_file)) {
+	bool haveIndex = ((!forceRebuild) && (load_from_checked_file(fm_index, index_file)));
+	if (haveIndex) {
+	  faidx_t* fai = fai_load(c.genome.string().c_str());
+	  if (fai != NULL) {
+	    uint64_t genomeSize = 1;
+	    for(int32_t refIndex = 0; refIndex < faidx_nseq(fai); ++refIndex) genomeSize += (uint64_t) faidx_seq_len(fai, faidx_iseq(fai, refIndex)) + 1;
+	    fai_destroy(fai);
+	    if ((uint64_t) fm_index.size() != genomeSize) {
+	      std::cerr << "Warning: The existing index does not match the genome, the index is rebuilt." << std::endl;
+	      haveIndex = false;
+	    }
+	  }
+	}
+	if (haveIndex) {
+	  std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Index " << index_file << " exists already, use --force to rebuild it." << std::endl;
+	} else {
 	  std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Prepare FM-Index" << std::endl;
 	  // Dump fasta
 	  bool firstSeq = true;
