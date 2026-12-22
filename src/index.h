@@ -96,6 +96,10 @@ namespace tracy
 	  // Dump fasta
 	  bool firstSeq = true;
 	  std::ofstream tmpout(dumpfile.string().c_str());
+	  if (!tmpout.good()) {
+	    std::cerr << "Error: Index output cannot be created: " << dumpfile.string() << std::endl;
+	    return -1;
+	  }
 	  std::ifstream file(c.genome.string().c_str(), std::ios_base::in | std::ios_base::binary);
 	  boost::iostreams::filtering_streambuf<boost::iostreams::input> dataIn;
 	  dataIn.push(boost::iostreams::gzip_decompressor());
@@ -107,20 +111,30 @@ namespace tracy
 	      if (!firstSeq) tmpout << std::endl;
 	      else firstSeq = false;
 	    } else {
+	      if ((!line.empty()) && (line[line.size() - 1] == '\r')) line.erase(line.size() - 1);
 	      tmpout << boost::to_upper_copy(line);
 	    }
 	  }
 	  tmpout << std::endl;
 	  file.close();
 	  tmpout.close();
+	  if (!tmpout.good()) {
+	    std::cerr << "Error: Writing the index input failed: " << dumpfile.string() << std::endl;
+	    boost::filesystem::remove(dumpfile);
+	    return -1;
+	  }
 	  
 	  now = boost::posix_time::second_clock::local_time();
 	  std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Create FM-Index" << std::endl;
 	  
 	  // Build index
 	  construct(fm_index, dumpfile.string().c_str(), 1);
-	  store_to_checked_file(fm_index, index_file);
+	  bool stored = store_to_checked_file(fm_index, index_file);
 	  boost::filesystem::remove(dumpfile);
+	  if (!stored) {
+	    std::cerr << "Error: Index file cannot be written: " << index_file << std::endl;
+	    return -1;
+	  }
 	}
       } else {
 	ifile.close();

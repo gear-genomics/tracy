@@ -68,6 +68,10 @@ namespace tracy {
       }
       --i;
     }
+    // Always keep the best window
+    if (leftTrim > bestIdx) leftTrim = bestIdx;
+    uint32_t minEnd = std::min((uint32_t) (bestIdx + win), (uint32_t) bc.secondary.size());
+    if (rightTrim < minEnd) rightTrim = minEnd;
     if (rightTrim < bc.secondary.size()) rightTrim = bc.secondary.size() - rightTrim;
     else rightTrim = 0;
   }
@@ -83,6 +87,7 @@ namespace tracy {
     
     // Rewrite arrays
     uint32_t bcpos = 0;
+    if (bc.bcPos.empty()) return;
     TValue idx = bc.bcPos[0];
     for(TValue tracePos = 0; tracePos < (TValue) tr.traceACGT[0].size(); ++tracePos) {
       if (idx == tracePos) {

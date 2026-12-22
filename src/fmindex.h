@@ -19,7 +19,7 @@ namespace tracy
       case 'G': sequence[i]='C'; break;
       case 'T': sequence[i]='A'; break;
       case 'N': sequence[i]='N'; break;
-      default: break;
+      default: sequence[i]='N'; break;
       }
     }
   }
@@ -93,9 +93,14 @@ namespace tracy
 	std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Load FM-Index" << std::endl;
 
 	// Check if that's an old index file
+	if (!boost::filesystem::exists(index_file)) {
+	  std::cerr << "Reference genome index is missing: " << index_file << std::endl;
+	  std::cerr << "Please note that the reference needs to be bgzip compressed and indexed using tracy index." << std::endl;
+	  return false;
+	}
 	if (!load_from_checked_file(fm_index, index_file)) {
 	  std::cerr << "Old index data format. Please rebuild your reference genome index!" << std::endl;
-	  return -1;
+	  return false;
 	}
       } else if (traceFormat(c.genome.string()) >= 0) {
 	rs.filetype = 2;
@@ -105,12 +110,12 @@ namespace tracy
 	Trace wt;
 	int32_t ft = traceFormat(c.genome.string());
 	if (ft == 0) {
-	  if (!readab(c.genome.string(), wt)) return -1;
+	  if (!readab(c.genome.string(), wt)) return false;
 	} else if (ft == 1) {
-	  if (!readscf(c.genome.string(), wt)) return -1;
+	  if (!readscf(c.genome.string(), wt)) return false;
 	} else {
 	  std::cerr << "Unknown trace file type!" << std::endl;
-	  return -1;
+	  return false;
 	}
 	BaseCalls wtbc;
 	basecall(wt, wtbc, c.pratio);
@@ -170,27 +175,29 @@ namespace tracy
   }
 
 
+  // Hits are (diagonal, trace offset) pairs, returns the most frequent diagonal and its smallest trace offset
   template<typename THits, typename TValue>
   inline uint32_t
-  findMaxFreq(THits& hits, TValue& gpos) {
-    if (hits.empty()) {
-      gpos = 0;
-      return 0;
-    }
+  findMaxFreq(THits& hits, TValue& gpos, uint32_t& goffset) {
+    gpos = 0;
+    goffset = 0;
+    if (hits.empty()) return 0;
     std::sort(hits.begin(), hits.end());
-    TValue ihit = hits[0];
     int32_t freq = 1;
     int32_t bestFreq = 1;
-    gpos = ihit;
+    uint32_t runStart = 0;
+    gpos = hits[0].first;
+    goffset = hits[0].second;
     for(uint32_t i = 1; i<hits.size(); ++i) {
-      if (hits[i] == ihit) {
+      if (hits[i].first == hits[runStart].first) {
 	++freq;
 	if (freq > bestFreq) {
-	  gpos = ihit;
+	  gpos = hits[runStart].first;
+	  goffset = hits[runStart].second;
 	  bestFreq = freq;
 	}
       } else {
-	ihit = hits[i];
+	runStart = i;
 	freq = 1;
       }
     }
@@ -202,26 +209,28 @@ namespace tracy
   
   template<typename TFMIndex, typename THits>
   inline void
-  scanSequence(TFMIndex const& fm_index, std::string const& consensus, uint16_t const trimLeft, uint16_t const trimRight, uint16_t const kmer, THits& hits, bool unique) {
+  scanSequence(TFMIndex const& fm_index, std::string const& consensus, uint32_t const trimLeft, uint32_t const trimRight, uint32_t const kmer, THits& hits, bool unique) {
+    if ((kmer == 0) || (consensus.size() < kmer) || (trimLeft + trimRight >= consensus.size())) return;
     int32_t ncount = 0;
-    for(uint16_t i = trimLeft; ((i < trimLeft + kmer) && (i < consensus.size())); ++i) {
+    for(uint32_t i = trimLeft; ((i < trimLeft + kmer) && (i < consensus.size())); ++i) {
       if (consensus[i] == 'N') ++ncount;
     }
-    for(uint16_t k = trimLeft; ((k < (consensus.size() - trimRight)) && (k < consensus.size())); ++k) {
+    // Only full-length k-mers
+    for(uint32_t k = trimLeft; ((k < (consensus.size() - trimRight)) && (k + kmer <= consensus.size())); ++k) {
       if (ncount == 0) {
 	std::string seq = consensus.substr(k, kmer);
 	std::size_t occs = sdsl::count(fm_index, seq.begin(), seq.end());
 	if (unique) {
 	  if (occs == 1) {
 	    auto locations = locate(fm_index, seq.begin(), seq.end());
-	    hits.push_back(locations[0] - k);
+	    hits.push_back(std::make_pair((int64_t) locations[0] - (int64_t) k, k));
 	  }
 	} else {
 	  // Exclude ubiquitously mapping k-mers
 	  if ((occs > 0) && (occs < 1000)) {
 	    auto locations = locate(fm_index, seq.begin(), seq.end());
 	    for(std::size_t m = 0; m < occs; ++m) {
-	      hits.push_back(locations[m] - k);
+	      hits.push_back(std::make_pair((int64_t) locations[m] - (int64_t) k, k));
 	    }
 	  }
 	}
@@ -244,6 +253,10 @@ namespace tracy
       seqlen.push_back(rs.refslice.size());
     } else {
       fai = fai_load(c.genome.string().c_str());
+      if (fai == NULL) {
+	std::cerr << "Reference genome cannot be loaded. Please note that the reference needs to be bgzip compressed (not gzip) and indexed using samtools faidx!" << std::endl;
+	return false;
+      }
       seqlen.resize(faidx_nseq(fai));
       for(int32_t refIndex = 0; refIndex < faidx_nseq(fai); ++refIndex) {
 	std::string seqname(faidx_iseq(fai, refIndex));
@@ -252,8 +265,12 @@ namespace tracy
     }
 
     // Fwd and rev index search
-    std::vector<int64_t> hitFwd;
-    std::vector<int64_t> hitRev;
+    typedef std::vector<std::pair<int64_t, uint32_t> > THits;
+    THits hitFwd;
+    THits hitRev;
+    uint32_t offFwd = 0;
+    uint32_t offRev = 0;
+    uint32_t bestOff = 0;
     scanSequence(fm_index, bc.consensus, c.trimLeft, c.trimRight, c.kmer, hitFwd, true);
     std::string rv = bc.consensus;
     reverseComplement(rv);
@@ -261,34 +278,38 @@ namespace tracy
   
     // Select best orientation
     int64_t bestFwd;
-    uint32_t freqFwd = findMaxFreq(hitFwd, bestFwd);
+    uint32_t freqFwd = findMaxFreq(hitFwd, bestFwd, offFwd);
     int64_t bestRev;
-    uint32_t freqRev = findMaxFreq(hitRev, bestRev);
+    uint32_t freqRev = findMaxFreq(hitRev, bestRev, offRev);
     int64_t bestPos;
     if ((freqFwd >= c.minKmerSupport) && (freqFwd > 2*freqRev)) {
       rs.forward = true;
       rs.kmersupport = freqFwd;
       bestPos = bestFwd;
+      bestOff = offFwd;
     } else if ((freqRev >= c.minKmerSupport) && (freqRev > 2*freqFwd)) {
       rs.forward = false;
       rs.kmersupport = freqRev;
       bestPos = bestRev;
+      bestOff = offRev;
     } else {
       // Try using non-unique matches
       hitFwd.clear();
       hitRev.clear();
       scanSequence(fm_index, bc.consensus, c.trimLeft, c.trimRight, c.kmer, hitFwd, false);
       scanSequence(fm_index, rv, c.trimRight, c.trimLeft, c.kmer, hitRev, false);
-      freqFwd = findMaxFreq(hitFwd, bestFwd);
-      freqRev = findMaxFreq(hitRev, bestRev);
+      freqFwd = findMaxFreq(hitFwd, bestFwd, offFwd);
+      freqRev = findMaxFreq(hitRev, bestRev, offRev);
       if ((freqFwd >= c.minKmerSupport) && (freqFwd > 2*freqRev)) {
 	rs.forward = true;
 	rs.kmersupport = freqFwd;
 	bestPos = bestFwd;
+	bestOff = offFwd;
       } else if ((freqRev >= c.minKmerSupport) && (freqRev > 2*freqFwd)) {
 	rs.forward = false;
 	rs.kmersupport = freqRev;
 	bestPos = bestRev;
+	bestOff = offRev;
       } else {
 	std::cerr << "Couldn't anchor the Sanger trace in the selected reference genome." << std::endl;
 	return false;
@@ -298,7 +319,13 @@ namespace tracy
     // Get initial ref slice
     int64_t cumsum = 0;
     uint32_t refIndex = 0;
-    for(; bestPos >= cumsum + seqlen[refIndex]; ++refIndex) cumsum += seqlen[refIndex];
+    int64_t anchorPos = bestPos + (int64_t) bestOff;
+    for(; ((refIndex < seqlen.size()) && (anchorPos >= cumsum + seqlen[refIndex])); ++refIndex) cumsum += seqlen[refIndex];
+    if (refIndex >= seqlen.size()) {
+      std::cerr << "Reference genome index does not match the reference genome. Please rebuild the index using tracy index!" << std::endl;
+      if (fai != NULL) fai_destroy(fai);
+      return false;
+    }
     if (!rs.filetype) rs.chr = std::string(faidx_iseq(fai, refIndex));
     int64_t chrposSigned = bestPos - cumsum;
     uint32_t chrpos = (chrposSigned > 0) ? (uint32_t) chrposSigned : 0;
@@ -404,7 +431,6 @@ namespace tracy
       ++blockcount;
     }
     if (blockcount < 6) {
-      // Add spacer for small alignments
       for(uint32_t i = blockcount; i < 6; ++i) {
 	for(uint32_t k = 0; k<4; ++k) ofile << std::endl;
       }
@@ -447,8 +473,12 @@ namespace tracy
     if (ri >= c.trimLeft) {
       ri -= c.trimLeft;
       risize += c.trimLeft;
+    } else {
+      risize += ri;
+      ri = 0;
     }
     if (ri + risize + c.trimRight < rs.refslice.size()) risize += c.trimRight;
+    else risize = rs.refslice.size() - ri;
     int32_t oldlen = rs.refslice.size();
     rs.refslice = rs.refslice.substr(ri, risize);
     if (rs.forward) rs.pos += ri;

@@ -101,6 +101,19 @@ namespace tracy {
       return -1;
     }
     if (c.maxindel < 1) c.maxindel = 1;
+    if (!((c.pratio > 0) && (c.pratio <= 1))) {
+      std::cerr << "Peak ratio needs to be in the interval (0, 1]!" << std::endl;
+      return 1;
+    }
+    if (c.linelimit < 1) {
+      std::cerr << "Alignment line length needs to be greater than zero!" << std::endl;
+      return 1;
+    }
+    if (c.kmer < 1) {
+      std::cerr << "K-mer size needs to be greater than zero!" << std::endl;
+      return 1;
+    }
+    if (!_outputWritable(c.outprefix + ".json")) return 1;
 
     // Check trimming parameters
     if (c.trimStringency > 9) c.trimStringency = 9;
@@ -443,7 +456,7 @@ namespace tracy {
       std::sort(var.begin(), var.end());
 
       // VCF output
-      vcfOutput(c, bc, var, rs);
+      if (!vcfOutput(c, bc, var, rs)) return -1;
     }
     
     // Json output

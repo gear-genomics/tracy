@@ -59,6 +59,20 @@ namespace tracy {
       return -1;
     }
     
+    if (!((c.pratio > 0) && (c.pratio <= 1))) {
+      std::cerr << "Peak ratio needs to be in the interval (0, 1]!" << std::endl;
+      return 1;
+    }
+    if ((c.format != "json") && (c.format != "tsv") && (c.format != "fasta") && (c.format != "fastq")) {
+      std::cerr << "Unknown output format: " << c.format << std::endl;
+      return 1;
+    }
+    if ((c.otype != "primary") && (c.otype != "secondary") && (c.otype != "consensus")) {
+      std::cerr << "Unknown sequence output type: " << c.otype << std::endl;
+      return 1;
+    }
+    if (!_outputWritable(c.outfile.string())) return 1;
+
     // Show cmd
     boost::posix_time::ptime now = boost::posix_time::second_clock::local_time();
     std::cout << '[' << boost::posix_time::to_simple_string(now) << "] ";

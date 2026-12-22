@@ -36,7 +36,7 @@ displayUsage() {
   std::cout << std::endl;
 }
 
-int main(int argc, char **argv) {
+int tracyMain(int argc, char **argv) {
   if (argc < 2) { 
     printTitle("Tracy");
     displayUsage();
@@ -85,3 +85,14 @@ int main(int argc, char **argv) {
   }
 }
 
+int main(int argc, char **argv) {
+  try {
+    return tracyMain(argc, argv);
+  } catch (boost::program_options::error const& e) {
+    std::cerr << "Command-line error: " << e.what() << std::endl;
+    return 1;
+  } catch (std::exception const& e) {
+    std::cerr << "Error: " << e.what() << std::endl;
+    return 1;
+  }
+}

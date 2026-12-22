@@ -64,7 +64,12 @@ namespace tracy
     else {
       // Create profile from trace
       Trace wt;
-      if (!readab(c.genome.string(), wt)) return;
+      int32_t ft = traceFormat(c.genome.string());
+      if (ft == 0) {
+	if (!readab(c.genome.string(), wt)) return;
+      } else if (ft == 1) {
+	if (!readscf(c.genome.string(), wt)) return;
+      } else return;
       BaseCalls wtbc;
       basecall(wt, wtbc, c.pratio);
       return createProfile(wt, wtbc, p);

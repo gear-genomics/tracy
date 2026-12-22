@@ -130,6 +130,7 @@ namespace tracy {
       }
     } catch (std::exception& e) {
       std::cerr << "Exception: " << e.what() << std::endl;
+      return 1;
     }
       
     return 0;
@@ -164,34 +165,40 @@ namespace tracy {
 
   inline int32_t
   parseKnownVariants(std::string const& jsonString, std::vector<KnownVariation>& kv) {
-    auto j = nlohmann::json::parse(jsonString);
-    //std::cout << std::setw(4) << j << std::endl;
+    try {
+      auto j = nlohmann::json::parse(jsonString);
+      //std::cout << std::setw(4) << j << std::endl;
 
-    // Collect annotated variants
-    for(auto it = j.begin(); it != j.end(); ++it) {
-      //std::cout << std::setw(4) << *it << std::endl;
-      auto var = *it;
-      if (var["alleles"].size() > 1) {
-	int32_t strand = var["strand"];
-	// Fwd strand
-	if (strand == 1) {
-	  int32_t start = var["start"];
-	  int32_t end = var["end"];
-	  // Only SNPs
-	  if (start == end) {
-	    std::string chr = var["seq_region_name"];
-	    std::string id = var["id"];
-	    std::vector<std::string> alleles;
-	    for(uint32_t i = 0; i <  var["alleles"].size(); ++i) {
-	      if (var["alleles"][i] != "-") {
-		std::string al = var["alleles"][i];
-		if (al.size() == 1) alleles.push_back(al);
+      // Collect annotated variants
+      for(auto it = j.begin(); it != j.end(); ++it) {
+	//std::cout << std::setw(4) << *it << std::endl;
+	auto var = *it;
+	if (var["alleles"].size() > 1) {
+	  int32_t strand = var["strand"];
+	  // Fwd strand
+	  if (strand == 1) {
+	    int32_t start = var["start"];
+	    int32_t end = var["end"];
+	    // Only SNPs
+	    if (start == end) {
+	      std::string chr = var["seq_region_name"];
+	      std::string id = var["id"];
+	      std::vector<std::string> alleles;
+	      for(uint32_t i = 0; i <  var["alleles"].size(); ++i) {
+		if (var["alleles"][i] != "-") {
+		  std::string al = var["alleles"][i];
+		  if (al.size() == 1) alleles.push_back(al);
+		}
 	      }
+	      if (alleles.size() > 1) kv.push_back(KnownVariation(start, id, chr, alleles));
 	    }
-	    if (alleles.size() > 1) kv.push_back(KnownVariation(start, id, chr, alleles));
 	  }
 	}
       }
+    } catch (std::exception& e) {
+      std::cerr << "Warning: Variant annotation response cannot be parsed: " << e.what() << std::endl;
+      kv.clear();
+      return 0;
     }
     return kv.size();
   }

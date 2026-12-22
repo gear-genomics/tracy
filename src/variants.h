@@ -139,13 +139,17 @@ namespace tracy {
   
 
   template<typename TConfig>
-  inline void
+  inline bool
   vcfOutput(TConfig const& c, BaseCalls const& bc, std::vector<Variant> const& var, ReferenceSlice const& rs) {
     // Output file name
     std::string outfile = c.outprefix + ".bcf";
     
     // Output all structural variants
     htsFile *fp = hts_open(outfile.c_str(), "wb");
+    if (fp == NULL) {
+      std::cerr << "Output file cannot be created: " << outfile << std::endl;
+      return false;
+    }
     bcf_hdr_t *hdr = bcf_hdr_init("w");
 
     // Print vcf header
@@ -174,9 +178,15 @@ namespace tracy {
       bcf_hdr_append(hdr, refname.c_str());
     } else {
       faidx_t* fai = fai_load(c.genome.string().c_str());
+      if (fai == NULL) {
+	std::cerr << "Reference genome cannot be loaded!" << std::endl;
+	bcf_hdr_destroy(hdr);
+	hts_close(fp);
+	return false;
+      }
       for(int32_t refIndex = 0; refIndex < faidx_nseq(fai); ++refIndex) {
 	std::string seqname(faidx_iseq(fai, refIndex));
-        uint32_t seqlen = faidx_seq_len(fai, seqname.c_str()) + 1;
+        uint32_t seqlen = faidx_seq_len(fai, seqname.c_str());
 	std::string refname("##contig=<ID=");
 	refname += seqname + ",length=" + boost::lexical_cast<std::string>(seqlen) + ">";
 	bcf_hdr_append(hdr, refname.c_str());
@@ -188,7 +198,12 @@ namespace tracy {
     std::string sampleName = "sample";
     bcf_hdr_add_sample(hdr, sampleName.c_str());
     bcf_hdr_add_sample(hdr, NULL);
-    bcf_hdr_write(fp, hdr);
+    if (bcf_hdr_write(fp, hdr) != 0) {
+      std::cerr << "Error writing BCF header: " << outfile << std::endl;
+      bcf_hdr_destroy(hdr);
+      hts_close(fp);
+      return false;
+    }
 
     if (!var.empty()) {
       // Genotype arrays
@@ -261,6 +276,7 @@ namespace tracy {
   
     // Build index
     bcf_index_build(outfile.c_str(), 14);
+    return true;
   }
 
 

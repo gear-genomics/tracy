@@ -24,8 +24,8 @@ namespace tracy
     rfile << "\"trimLeft\": " << c.trimLeft << ", ";
     rfile << "\"trimRight\": " << c.trimRight << ", ";
     rfile << "\"pratio\": " << c.pratio << ", ";
-    rfile << "\"genome\": \"" << c.genome.filename().string() << "\", ";
-    rfile << "\"input\": \"" << c.ab.filename().string() << "\"";
+    rfile << "\"genome\": \"" << _jsonEscape(c.genome.filename().string()) << "\", ";
+    rfile << "\"input\": \"" << _jsonEscape(c.ab.filename().string()) << "\"";
     rfile << "}}," << std::endl;
   }
 
@@ -124,7 +124,7 @@ namespace tracy
     
     // Output trace
     rfile << "{" << std::endl;
-    rfile << "\"traceFileName\": \"" << traceFileName << "\"," << std::endl;
+    rfile << "\"traceFileName\": \"" << _jsonEscape(traceFileName) << "\"," << std::endl;
     rfile << "\"leadingGaps\": " << tr.leadingGaps << "," << std::endl;
     rfile << "\"trailingGaps\": " << tr.trailingGaps << "," << std::endl;
     rfile << "\"peakA\": [";
@@ -203,7 +203,7 @@ namespace tracy
     rfile << "\"gappedTrace\":" << std::endl;
     assemblyTrace(rfile, bc, tr, "trace");
     rfile << "," << std::endl;
-    rfile << "\"refchr\": \"" << rs.chr << "\"," << std::endl;
+    rfile << "\"refchr\": \"" << _jsonEscape(rs.chr) << "\"," << std::endl;
     rfile << "\"refpos\": " << (rs.pos + 1) << "," << std::endl;
     rfile << "\"altalign\": \"";
     for(uint32_t j = 0; j<align.shape()[1]; ++j) rfile << align[0][j];
@@ -236,7 +236,7 @@ namespace tracy
     else rfile << "\"reference\": false," << std::endl;
     if (forward) rfile << "\"forward\": true," << std::endl;
     else rfile << "\"forward\": false," << std::endl;
-    rfile << "\"traceFileName\": \"" << traceFileName << "\"," << std::endl;
+    rfile << "\"traceFileName\": \"" << _jsonEscape(traceFileName) << "\"," << std::endl;
     rfile << "\"leadingGaps\": \"" << leadingGaps << "\"," << std::endl;
     rfile << "\"trailingGaps\": \"" << trailingGaps << "\"," << std::endl;
     rfile << "\"align\": \"";
@@ -247,7 +247,11 @@ namespace tracy
   
 
   inline std::pair<int32_t, int32_t>
-  xWindowViewport(BaseCalls const& bc, int32_t const pos) {
+  xWindowViewport(BaseCalls const& bc, int32_t const inpos) {
+    if (bc.bcPos.empty()) return std::make_pair(1, 1);
+    int32_t pos = inpos;
+    if (pos < 0) pos = 0;
+    if (pos >= (int32_t) bc.bcPos.size()) pos = bc.bcPos.size() - 1;
     int32_t lb = bc.bcPos[pos] + 1;
     if (lb <= 150) lb = 1;
     else lb -= 150;
@@ -279,7 +283,7 @@ namespace tracy
     rfile << "\"chartConfig\": { \"x\": { \"axis\": { \"range\": [" << xwin.first << ", " << xwin.second << "] }}}," << std::endl;
     
     // Allele1
-    rfile << "\"ref1chr\": \"" << rs1.chr << "\"," << std::endl;
+    rfile << "\"ref1chr\": \"" << _jsonEscape(rs1.chr) << "\"," << std::endl;
     rfile << "\"ref1pos\": " << (rs1.pos + 1) << "," << std::endl;
     rfile << "\"alt1align\": \"";
     for(uint32_t j = 0; j<align1.shape()[1]; ++j) rfile << align1[0][j];
@@ -291,7 +295,7 @@ namespace tracy
     rfile << "\"align1score\": " << a1Score << "," << std::endl;
 
     // Allele 2
-    rfile << "\"ref2chr\": \"" << rs2.chr << "\"," << std::endl;
+    rfile << "\"ref2chr\": \"" << _jsonEscape(rs2.chr) << "\"," << std::endl;
     rfile << "\"ref2pos\": " << (rs2.pos + 1) << "," << std::endl;
     rfile << "\"alt2align\": \"";
     for(uint32_t j = 0; j<align2.shape()[1]; ++j) rfile << align2[0][j];
@@ -341,9 +345,9 @@ namespace tracy
     for(uint32_t i = 0; i < var.size(); ++i) {
       if (i > 0) rfile << "," << std::endl;
       rfile << "[";
-      rfile << "\"" << var[i].chr << "\", ";
+      rfile << "\"" << _jsonEscape(var[i].chr) << "\", ";
       rfile << var[i].pos << ", ";
-      rfile << "\"" << var[i].id << "\", ";
+      rfile << "\"" << _jsonEscape(var[i].id) << "\", ";
       rfile << "\"" << var[i].ref << "\", ";
       rfile << "\"" << var[i].alt << "\", ";
       uint32_t qidx = rs1.forward ? (c.trimLeft + var[i].basenum - 1) : (bc.primary.size() - (c.trimRight + var[i].basenum));
@@ -395,7 +399,7 @@ namespace tracy
       double avg = 0;
       for(uint32_t i = 1; i < bc.bcPos.size(); ++i) avg += (bc.bcPos[i] - bc.bcPos[i-1]);
       avg /= (bc.bcPos.size() - 1);
-      step = (uint32_t) avg;
+      if ((avg >= 1) && (avg < 1000)) step = (uint32_t) avg;
     }
 
     // Find the gap positions 
@@ -413,6 +417,7 @@ namespace tracy
       } else {
 	if (ingap) {
 	  ingap = false;
+	  if (pos >= bc.bcPos.size()) break;
 	  if (pos) {
 	    uint32_t insertPos = (uint32_t) (( bc.bcPos[pos - 1] + bc.bcPos[pos] ) / 2.0);
 	    insPos.push_back(insertPos);
@@ -432,7 +437,8 @@ namespace tracy
 
     // Rewrite the arrays
     uint32_t bcpos = 0;
-    TValue idx = bc.bcPos[0];
+    TValue idx = -1;
+    if (!bc.bcPos.empty()) idx = bc.bcPos[0];
     ntr.traceACGT.resize(4, TMountains());
     uint32_t offset = 0;
     TValue tracePos = 0;

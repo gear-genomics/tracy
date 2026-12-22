@@ -116,6 +116,16 @@ namespace tracy {
       }
     }
 
+    if (!((c.pratio > 0) && (c.pratio <= 1))) {
+      std::cerr << "Peak ratio needs to be in the interval (0, 1]!" << std::endl;
+      return 1;
+    }
+    if ((c.format != "fasta") && (c.format != "fastq")) {
+      std::cerr << "Unknown consensus output format: " << c.format << std::endl;
+      return 1;
+    }
+    if (!_outputWritable(c.outprefix + ".json")) return 1;
+
     // Check reference
     if (vm.count("reference")) c.hasReference = true;
     else c.hasReference = false;
@@ -245,6 +255,12 @@ namespace tracy {
 
       // Sort score
       std::sort(scoreIdx.begin(), scoreIdx.end());
+
+      // Any trace left?
+      if (scoreIdx.empty()) {
+	std::cerr << "None of the traces is matching to the reference!" << std::endl;
+	return -1;
+      }
 
       // Align iteratively
       if (scoreIdx.size()) {

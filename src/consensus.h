@@ -395,6 +395,16 @@ namespace tracy {
       return -1;
     }
 
+    if (!((c.pratio > 0) && (c.pratio <= 1))) {
+      std::cerr << "Peak ratio needs to be in the interval (0, 1]!" << std::endl;
+      return 1;
+    }
+    if (c.linelimit < 1) {
+      std::cerr << "Alignment line length needs to be greater than zero!" << std::endl;
+      return 1;
+    }
+    if (!_outputWritable(c.outprefix + ".txt")) return 1;
+
     // 2 files?
     if (c.files.size() != 2) {
       std::cerr << "Exactly 2 input trace files are required!" << std::endl;

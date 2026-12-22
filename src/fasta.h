@@ -15,6 +15,9 @@ namespace tracy
 
   inline void
   _fixReferenceName(std::string& s) {
+    // Sequence name
+    std::size_t wsp = s.find_first_of(" \t\r\n");
+    if (wsp != std::string::npos) s = s.substr(0, wsp);
     // Disallow any weird characters
     boost::erase_all(s, "\\");
     boost::erase_all(s, ",");
@@ -32,6 +35,14 @@ namespace tracy
     boost::erase_all(s, "\t");
     boost::erase_all(s, "\r");
     boost::erase_all(s, "#");
+    boost::erase_all(s, ";");
+    boost::erase_all(s, "=");
+    std::string clean;
+    for(uint32_t i = 0; i < s.size(); ++i) {
+      if (((unsigned char) s[i] > 32) && ((unsigned char) s[i] < 127)) clean.push_back(s[i]);
+    }
+    s = clean;
+    if (s.empty()) s = "ref";
   }
 
   // Replace IUPAC with N
@@ -56,15 +67,21 @@ namespace tracy
     faname = "";
     std::string tmpfasta = "";
     std::ifstream fafile(filename.c_str());
+    if (!fafile.good()) {
+      std::cerr << "FASTA file cannot be opened!" << std::endl;
+      return false;
+    }
+    bool seenHeader = false;
     if (fafile.good()) {
       std::string line;
       while(std::getline(fafile, line)) {
 	if (!line.empty()) {
 	  if (line[0] == '>') {
-	    if (!faname.empty()) {
+	    if (seenHeader) {
 	      std::cerr << "Only single-chromosome FASTA files are supported." << std::endl;
 	      return false;
 	    }
+	    seenHeader = true;
 	    if (line.at(line.length() - 1) == '\r' ){
 	      faname = line.substr(1, line.length() - 2);
 	    } else {
@@ -84,6 +101,10 @@ namespace tracy
     // Replace degenerate bases with N; reject gaps and other non-[ACGTN] characters
     if (!_replaceDegenerateBases(tmpfasta)) {
       std::cerr << "FASTA file contains non-IUPAC characters." << std::endl;
+      return false;
+    }
+    if (tmpfasta.empty()) {
+      std::cerr << "FASTA file contains no sequence!" << std::endl;
       return false;
     }
     seq += tmpfasta;
@@ -142,7 +163,8 @@ namespace tracy
     
     typedef Trace::TValue TValue;
     uint32_t bcpos = 0;
-    TValue idx = bc.bcPos[bcpos];
+    TValue idx = -1;
+    if (!bc.bcPos.empty()) idx = bc.bcPos[bcpos];
     for(int32_t i = 0; i < (int32_t) tr.traceACGT[0].size(); ++i) {
       if (idx == i) {
 	if ((bcpos >= c.trimLeft) && (bcpos < (bc.primary.size() - c.trimRight))) rfile << (char) (bc.estQual[bcpos] + 33);

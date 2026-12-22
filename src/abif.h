@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <stdint.h>
 
+#include <boost/filesystem.hpp>
+
 namespace tracy
 {
 
@@ -63,6 +65,32 @@ _toString(TValue const a) {
   std::stringstream ss;
   ss << a;
   return ss.str();
+}
+
+// Escape a string for JSON output
+inline std::string
+_jsonEscape(std::string const& str) {
+  std::string out;
+  for(uint32_t i = 0; i < str.size(); ++i) {
+    unsigned char ch = (unsigned char) str[i];
+    if (ch == '"') out += "\\\"";
+    else if (ch == '\\') out += "\\\\";
+    else if ((ch < 32) || (ch > 126)) out += "_";
+    else out.push_back(str[i]);
+  }
+  return out;
+}
+
+// Check that an output file can be created
+inline bool
+_outputWritable(std::string const& path) {
+  bool existed = boost::filesystem::exists(path);
+  std::ofstream probe(path.c_str(), std::ios::app);
+  bool ok = probe.good();
+  probe.close();
+  if ((ok) && (!existed)) boost::filesystem::remove(path);
+  if (!ok) std::cerr << "Output file cannot be created: " << path << std::endl;
+  return ok;
 }
 
 inline std::string
@@ -180,7 +208,7 @@ iupac(char const one, char const two) {
     // Mean basecall distance
     double meanDist = 0;
     for(uint32_t i = 1; i < bc.secondary.size(); ++i) meanDist += (bc.bcPos[i] - bc.bcPos[i-1]);
-    meanDist /= (bc.secondary.size() - 1);
+    if (bc.secondary.size() > 1) meanDist /= (bc.secondary.size() - 1);
     
     // Peak distance
     uint32_t peakVar = 0;
@@ -205,6 +233,7 @@ iupac(char const one, char const two) {
 
     // Try to identify best 10% window
     uint32_t sourcewin = (int32_t) (0.1 * bc.secondary.size());
+    if (sourcewin < 1) sourcewin = 1;
     uint32_t bestIdx = 0;
     int32_t bestVal = 99999999;
     for(uint32_t i = 0; ((i + sourcewin) < bc.secondary.size()); ++i) {
@@ -243,7 +272,8 @@ iupac(char const one, char const two) {
     for(uint32_t i = 0; i < penalty.size(); ++i) {
       if (penalty[i] >= maxVal) maxVal = penalty[i];
     }
-    double scaling = 60.0 / (double) maxVal;
+    double scaling = 0;
+    if (maxVal > 0) scaling = 60.0 / (double) maxVal;
     for(uint32_t i = 0; i < penalty.size(); ++i) {
       int32_t newVal = int(60.0 - scaling * (double) penalty[i]);
       if (newVal < 0) newVal = 0;
@@ -283,125 +313,167 @@ replaceNonDna(std::string const& str) {
   return out;
 }
 
+// Check valid range
+inline bool
+_validRange(std::size_t const bufsize, int64_t const pos, int64_t const len) {
+  return ((pos >= 0) && (len >= 0) && (pos <= (int64_t) bufsize) && (len <= (int64_t) bufsize - pos));
+}
+
+// Valid trace?
+inline bool
+_validateTrace(Trace& tr) {
+  if (tr.traceACGT.size() != 4) {
+    std::cerr << "Trace file lacks signal channels!" << std::endl;
+    return false;
+  }
+  for(uint32_t k = 0; k < 4; ++k) {
+    if ((tr.traceACGT[k].empty()) || (tr.traceACGT[k].size() != tr.traceACGT[0].size())) {
+      std::cerr << "Trace file has missing or inconsistent signal channels!" << std::endl;
+      return false;
+    }
+  }
+  if (tr.basecallpos.empty()) {
+    std::cerr << "File lacks basecalls!" << std::endl;
+    return false;
+  }
+  for(uint32_t i = 0; i < tr.basecallpos.size(); ++i) {
+    if ((tr.basecallpos[i] < 0) || (tr.basecallpos[i] >= (int32_t) tr.traceACGT[0].size()) || ((i > 0) && (tr.basecallpos[i] < tr.basecallpos[i-1]))) {
+      std::cerr << "Trace file has invalid basecall positions!" << std::endl;
+      return false;
+    }
+  }
+  for(uint32_t k = 0; k < 4; ++k) {
+    for(uint32_t i = 0; i < tr.traceACGT[k].size(); ++i) {
+      if (tr.traceACGT[k][i] < 0) tr.traceACGT[k][i] = 0;
+    }
+  }
+  return true;
+}
+
 inline bool
 readab(std::string const& filename, Trace& tr) {
   typedef Trace::TACGTMountains TACGTMountains;
   typedef TACGTMountains::value_type TMountains;
   TACGTMountains trace(4, TMountains());
   std::string acgtOrder;
+  std::string pbas[2];
+  TMountains ploc[2];
+  Trace::TQual pcon[2];
 
   // Read the mountains
   std::ifstream bfile(filename.c_str(), std::ios_base::binary | std::ios::ate);
+  if (!bfile.good()) {
+    std::cerr << "Trace file cannot be opened!" << std::endl;
+    return false;
+  }
   std::streamsize bsize = bfile.tellg();
+  if (bsize < 34) {
+    std::cerr << "File is not in ABIF format!" << std::endl;
+    return false;
+  }
   bfile.seekg(0, std::ios::beg);
   std::vector<char> buffer(bsize);
-  if (bfile.read(buffer.data(), bsize)) {
-    std::string filetype = readBinStr(buffer, 0, 4);
-    if (filetype != "ABIF") {
-      std::cerr << "File is not in ABIF format!" << std::endl;
-      bfile.close();
-      return false;
-    }
-    //int16_t version = readBinI16(buffer, 4);
-    //std::string name = readBinStr(buffer, 6, 4);
-    //int32_t number = readBinI32(buffer, 10);
-    //int16_t etype = readBinI16(buffer, 14);
-    int16_t esize = readBinI16(buffer, 16);
-    int32_t nelements = readBinI32(buffer, 18);
-    int32_t offset = readBinI32(buffer, 26);
-    //int32_t handle = readBinI32(buffer, 30);
-    //std::cout << filetype << '\t' << version << '\t' << name << '\t' << number << '\t' << etype << '\t' << esize << '\t' << nelements << '\t' << offset << '\t' << handle << std::endl;
-
-    // Get all ABIF records
-    std::vector<Abif> abi;
-    for (int32_t i = 0; i < nelements; ++i) {
-      int32_t ofs = i * esize + offset;
-      std::vector<char> entry(buffer.begin()+ofs, buffer.begin()+ofs+esize);
-      Abif ab;
-      ab.name = readBinStr(entry, 0, 4);
-      ab.number = readBinI32(entry, 4);
-      ab.etype = readBinI16(entry, 8);
-      ab.esize = readBinI16(entry, 10);
-      ab.nelements = readBinI32(entry, 12);
-      ab.dsize = readBinI32(entry, 16);
-      ab.doffset = readBinI32(entry, 20);
-      ab.key = ab.name + "." + _toString(ab.number);
-      if (ab.name == "PCON") ab.etype = 1;
-      abi.push_back(ab);
-      //std::cout << ab.key << "\t" << ab.name << "\t" << ab.number << "\t" << ab.etype << "\t" << ab.esize << "\t" << ab.nelements << "\t" << ab.dsize << "\t" << ab.doffset << std::endl;
-    }
-    
-    // Get what we need and dump the rest of this stupid format
-    for(uint32_t i = 0; i < abi.size(); ++i) {
-      int32_t ofs = i * esize + offset;
-      int32_t ofsraw = ofs + 20;
-      if (abi[i].dsize > 4) ofsraw = abi[i].doffset;
-      int32_t totalOffset = ofsraw + abi[i].nelements*abi[i].esize + 1;
-      if (totalOffset > (int32_t) buffer.size()) totalOffset = buffer.size();
-      std::vector<char> entry(buffer.begin()+ofsraw, buffer.begin() + totalOffset);
-      if (abi[i].etype == 2) {
-	if (abi[i].key == "PBAS.2") tr.basecalls1 = replaceNonDna(readBinStr(entry, 0, entry.size()));
-	else if (abi[i].key == "P2BA.1") tr.basecalls2 = replaceNonDna(readBinStr(entry, 0, entry.size()));
-	else if (abi[i].key == "FWO_.1") acgtOrder = readBinStr(entry, 0, entry.size());
-      } else if (abi[i].etype == 4) {
-	if (abi[i].key == "PLOC.2") {
-	  for(int32_t k = 0; k < abi[i].nelements; ++k) {
-	    tr.basecallpos.push_back(readBinI16(entry, k*2));
-	  }
-	} else if (abi[i].key == "DATA.9") {
-	  for(int32_t k = 0; k < abi[i].nelements; ++k) {
-	    trace[0].push_back(readBinI16(entry, k*2));
-	  }
-	} else if (abi[i].key == "DATA.10") {
-	  for(int32_t k = 0; k < abi[i].nelements; ++k) {
-	    trace[1].push_back(readBinI16(entry, k*2));
-	  }
-	} else if (abi[i].key == "DATA.11") {
-	  for(int32_t k = 0; k < abi[i].nelements; ++k) {
-	    trace[2].push_back(readBinI16(entry, k*2));
-	  }
-	} else if (abi[i].key == "DATA.12") {
-	  for(int32_t k = 0; k < abi[i].nelements; ++k) {
-	    trace[3].push_back(readBinI16(entry, k*2));
-	  }
-	}
-      } else if (abi[i].etype == 1) {
-	if (abi[i].key == "PCON.2") {
-	  for(int32_t k = 0; k < abi[i].nelements; ++k) {
-	    tr.qual.push_back(readBinUI8(entry, k));
-	  }
-	}
-      }
-    }
+  if (!bfile.read(buffer.data(), bsize)) {
+    std::cerr << "Trace file cannot be read!" << std::endl;
+    return false;
   }
   bfile.close();
+  std::string filetype = readBinStr(buffer, 0, 4);
+  if (filetype != "ABIF") {
+    std::cerr << "File is not in ABIF format!" << std::endl;
+    return false;
+  }
+  int16_t esize = readBinI16(buffer, 16);
+  int32_t nelements = readBinI32(buffer, 18);
+  int32_t offset = readBinI32(buffer, 26);
+  if ((esize < 28) || (nelements < 0) || (!_validRange(buffer.size(), offset, (int64_t) nelements * (int64_t) esize))) {
+    std::cerr << "ABIF directory is corrupt or truncated!" << std::endl;
+    return false;
+  }
 
-  // Fix size of basecall vectors
-  //std::cerr << tr.basecalls1.size() << ',' << tr.basecalls2.size() << ',' << tr.qual.size() << ',' << tr.basecallpos.size() << std::endl;  
-  uint32_t minsize1 = tr.basecalls1.size();
-  if (tr.basecalls2.size()) minsize1 = std::min(tr.basecalls1.size(), tr.basecalls2.size());
-  uint32_t minsize2 = std::min(tr.qual.size(), tr.basecallpos.size());
-  uint32_t minsize = std::min(minsize1, minsize2);
+  // Get all ABIF records
+  std::vector<Abif> abi;
+  for (int32_t i = 0; i < nelements; ++i) {
+    int32_t ofs = i * esize + offset;
+    Abif ab;
+    ab.name = readBinStr(buffer, ofs, 4);
+    ab.number = readBinI32(buffer, ofs + 4);
+    ab.etype = readBinI16(buffer, ofs + 8);
+    ab.esize = readBinI16(buffer, ofs + 10);
+    ab.nelements = readBinI32(buffer, ofs + 12);
+    ab.dsize = readBinI32(buffer, ofs + 16);
+    ab.doffset = readBinI32(buffer, ofs + 20);
+    ab.key = ab.name + "." + _toString(ab.number);
+    if (ab.name == "PCON") ab.etype = 1;
+    abi.push_back(ab);
+  }
+    
+  // Get required fields
+  for(uint32_t i = 0; i < abi.size(); ++i) {
+    std::string const& key = abi[i].key;
+    bool isStr = ((key == "PBAS.1") || (key == "PBAS.2") || (key == "P2BA.1") || (key == "FWO_.1"));
+    bool isShort = ((key == "PLOC.1") || (key == "PLOC.2") || (key == "DATA.9") || (key == "DATA.10") || (key == "DATA.11") || (key == "DATA.12"));
+    bool isByte = ((key == "PCON.1") || (key == "PCON.2"));
+    if ((!isStr) && (!isShort) && (!isByte)) continue;
+    if ((isStr) && (abi[i].etype != 2)) continue;
+    if ((isShort) && (abi[i].etype != 4)) continue;
+    int32_t ofsraw = i * esize + offset + 20;
+    if (abi[i].dsize > 4) ofsraw = abi[i].doffset;
+    int64_t elemsize = (isShort) ? 2 : 1;
+    int32_t nel = abi[i].nelements;
+    if ((nel < 0) || (!_validRange(buffer.size(), ofsraw, (int64_t) nel * elemsize))) {
+      std::cerr << "ABIF record " << key << " is corrupt or truncated!" << std::endl;
+      return false;
+    }
+    if (isStr) {
+      std::string val = readBinStr(buffer, ofsraw, nel);
+      if (key == "PBAS.2") pbas[1] = replaceNonDna(val);
+      else if (key == "PBAS.1") pbas[0] = replaceNonDna(val);
+      else if (key == "P2BA.1") tr.basecalls2 = replaceNonDna(val);
+      else if (key == "FWO_.1") acgtOrder = val;
+    } else if (isShort) {
+      TMountains* target = NULL;
+      if (key == "PLOC.2") target = &ploc[1];
+      else if (key == "PLOC.1") target = &ploc[0];
+      else if (key == "DATA.9") target = &trace[0];
+      else if (key == "DATA.10") target = &trace[1];
+      else if (key == "DATA.11") target = &trace[2];
+      else if (key == "DATA.12") target = &trace[3];
+      target->clear();
+      target->reserve(nel);
+      for(int32_t k = 0; k < nel; ++k) target->push_back(readBinI16(buffer, ofsraw + k*2));
+    } else {
+      Trace::TQual& target = (key == "PCON.2") ? pcon[1] : pcon[0];
+      target.clear();
+      for(int32_t k = 0; k < nel; ++k) target.push_back(readBinUI8(buffer, ofsraw + k));
+    }
+  }
+  tr.basecallpos = (ploc[1].empty()) ? ploc[0] : ploc[1];
+  tr.basecalls1 = (pbas[1].empty()) ? pbas[0] : pbas[1];
+  tr.qual = (pcon[1].empty()) ? pcon[0] : pcon[1];
+
+  // Fix size of basecall vectors, only the basecall positions are mandatory
+  // The secondary basecalls (P2BA.1) are often shorter than the basecall positions,
+  // the trace is clipped at the length of the shortest basecall record
+  uint32_t minsize = tr.basecallpos.size();
+  if (tr.basecalls1.size()) minsize = std::min(minsize, (uint32_t) tr.basecalls1.size());
+  if (tr.basecalls2.size()) minsize = std::min(minsize, (uint32_t) tr.basecalls2.size());
+  if (tr.qual.size()) minsize = std::min(minsize, (uint32_t) tr.qual.size());
   tr.basecallpos.resize(minsize);
-  tr.basecalls1.resize(minsize);
-  tr.basecalls2.resize(minsize);
-  tr.qual.resize(minsize);
+  tr.basecalls1.resize(minsize, 'N');
+  tr.basecalls2.resize(minsize, 'N');
+  tr.qual.resize(minsize, 0);
 
   // Assign trace
+  tr.traceACGT.clear();
   tr.traceACGT.resize(4, TMountains());
-  for(uint32_t i = 0; i < acgtOrder.size(); ++i) {
+  for(uint32_t i = 0; ((i < acgtOrder.size()) && (i < 4)); ++i) {
     if (acgtOrder[i] == 'A') tr.traceACGT[0] = trace[i];
     else if (acgtOrder[i] == 'C') tr.traceACGT[1] = trace[i];
     else if (acgtOrder[i] == 'G') tr.traceACGT[2] = trace[i];
     else if (acgtOrder[i] == 'T') tr.traceACGT[3] = trace[i];
   }
-  
-  // Close input file
-  if (minsize) return true;
-  else {
-    std::cerr << "File lacks basecalls!" << std::endl;
-    return false;
-  }
+  return _validateTrace(tr);
 }
 
 
@@ -415,6 +487,7 @@ basecall(Trace const& tr, BaseCalls& bc, float sigratio) {
   std::vector<float> ed;
   TValue oldVal = 0;
   TValue lastDiff = 0;
+  if (tr.basecallpos.empty()) return;
   for(uint32_t i = 0; i<tr.basecallpos.size(); ++i) {
     lastDiff = tr.basecallpos[i] - oldVal;
     st.push_back((float) tr.basecallpos[i] - 0.5 * (float) lastDiff);
@@ -434,6 +507,8 @@ basecall(Trace const& tr, BaseCalls& bc, float sigratio) {
     // Estimate min. peak height
     int32_t midpoint = (int32_t) ((st[i] + ed[i]) / 2.0);
     if (midpoint >= std::floor(ed[i])) midpoint = std::floor(st[i]);
+    if (midpoint < 0) midpoint = 0;
+    if (midpoint >= (int32_t) tr.traceACGT[0].size()) midpoint = tr.traceACGT[0].size() - 1;
     TValue estVal = 1;
     for(uint32_t k = 0; k<4; ++k) {
       if (tr.traceACGT[k][midpoint] > estVal) estVal = tr.traceACGT[k][midpoint];
@@ -516,7 +591,8 @@ traceTxtOut(std::string const& outfile, BaseCalls& bc, Trace const& tr, uint32_t
   uint32_t rtr = 0;
   if (rightTrim < bc.primary.size()) rtr = bc.primary.size() - rightTrim;
   uint32_t bcpos = 0;
-  TValue idx = bc.bcPos[bcpos];
+  TValue idx = -1;
+  if (!bc.bcPos.empty()) idx = bc.bcPos[bcpos];
   std::ofstream rfile(outfile.c_str());
   rfile << "pos\tpeakA\tpeakC\tpeakG\tpeakT\tbasenum\tprimary\tsecondary\tconsensus\tqual\ttrim" << std::endl;
   for(int32_t i = 0; i < (int32_t) tr.traceACGT[0].size(); ++i) {
