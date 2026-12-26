@@ -68,6 +68,7 @@ jobs:
         run: |
           export PATH="$(brew --prefix libtool)/libexec/gnubin:$PATH"
           export CXXFLAGS="-I$(brew --prefix boost)/include -I$(brew --prefix htslib)/include"
+          export CPPFLAGS="-I$(brew --prefix libdeflate)/include"
           export LDFLAGS="-L$(brew --prefix boost)/lib -L$(brew --prefix htslib)/lib -L$(brew --prefix libdeflate)/lib"
           make
 
