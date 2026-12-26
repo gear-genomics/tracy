@@ -23,7 +23,7 @@ bindir ?= $(exec_prefix)/bin
 # Flags
 CXX ?= g++
 CXXFLAGS += -std=c++17 -isystem ${JLIB} -isystem ${HTSLIBINCDIR} -pedantic -W -Wall
-LDFLAGS += -L${HTSLIBLIBDIR} -lboost_iostreams -lboost_filesystem -lboost_program_options -lboost_date_time -ldl -lpthread
+LDFLAGS += -L${HTSLIBLIBDIR} -lboost_iostreams -lboost_filesystem -lboost_program_options -lboost_date_time -lpthread
 
 # Boost location
 ifneq (${BOOSTINCDIR},)
