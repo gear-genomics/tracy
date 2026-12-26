@@ -1,29 +1,6 @@
 #ifndef TRACY_DNAFM_H
 #define TRACY_DNAFM_H
 
-// Self-contained FM index for DNA, used to anchor Sanger traces in a reference genome.
-//
-// - Alphabet: only A,C,G,T are searchable. Every maximal run of other bytes (N, IUPAC codes,
-//   the '\n' chromosome separators, ...) is collapsed into ONE separator symbol before indexing;
-//   a small run table maps hit positions back to offsets in the original text.
-//   Patterns containing anything but A,C,G,T have zero hits by definition.
-// - BWT: 2 bits/base, interleaved with 64-bit checkpoints (128-byte blocks, 384 bases each).
-//   The few rows whose BWT symbol is a separator or the sentinel are kept in a sorted
-//   exception list together with their suffix array value.
-// - Sampled suffix array: every saRate-th row, 32-bit if the text allows, else 64-bit.
-// - Suffix sorting: in-tree SA-IS (induced sorting), 32- or 64-bit indices.
-// - The whole index is ONE contiguous little-endian byte image. Building creates the image in
-//   memory, save() writes it (unique temporary file + rename), open() maps it read-only: nothing
-//   is parsed or copied and concurrent processes share the page cache. An index file must only
-//   be replaced by renaming a new file over it, never by overwriting it in place.
-// - open() validates the header and the small tables, queries are bounds-checked so that a
-//   damaged file cannot cause undefined behaviour (it may yield missing or wrong hits).
-//   verify() checks the checksum of the entire image.
-//
-// Limitations: index files are not portable between little- and big-endian hosts,
-// single-threaded in-memory construction (about 6-7 bytes of RAM per base for genomes
-// below 4 Gbp, about twice as much above).
-
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
@@ -47,9 +24,6 @@ namespace tracy
 
   namespace fmdetail
   {
-    // Suffix array by induced sorting (SA-IS, Nong/Zhang/Chan 2009), written after the public-domain
-    // (CC0) formulation in the AtCoder Library. s[0..n) holds symbols in [0, upper]; an implicit
-    // sentinel smaller than every symbol terminates the text. TInt must be able to hold n.
     template<typename TText, typename TInt>
     inline void
     saIs(TText const& s, std::size_t const n, std::size_t const upper, std::vector<TInt>& sa) {
@@ -63,7 +37,6 @@ namespace tracy
 	return;
       }
 
-      // ls[i]: suffix i is S-type (smaller than suffix i+1)
       std::vector<bool> ls(n, false);
       for(std::size_t i = n - 1; i-- > 0; ) ls[i] = (s[i] == s[i + 1]) ? ls[i + 1] : (s[i] < s[i + 1]);
       std::vector<TInt> sumL(upper + 2, 0);
@@ -83,7 +56,6 @@ namespace tracy
 	for(std::size_t j = 0; j < lms.size(); ++j) sa[buf[s[lms[j]]]++] = lms[j];
 	buf = sumL;
 	sa[buf[s[n - 1]]++] = (TInt) (n - 1);
-	// The text lookups below are random accesses: prefetch a few iterations ahead
 	const std::size_t ahead = 32;
 	for(std::size_t i = 0; i < n; ++i) {
 	  if (i + ahead < n) { TInt const w = sa[i + ahead]; if ((w != EMPTY) && (w >= 1)) __builtin_prefetch(&s[w - 1]); }
@@ -106,7 +78,6 @@ namespace tracy
       for(std::size_t i = 1; i < n; ++i) if (isLms(i)) lms.push_back((TInt) i);
       induce(lms);
       if (m) {
-	// Reuse sa: sorted LMS suffixes go to sa[0, m), names to sa[m + position/2] (LMS positions are never adjacent)
 	std::size_t k = 0;
 	for(std::size_t i = 0; i < n; ++i) { TInt const v = sa[i]; if (isLms(v)) sa[k++] = v; }
 	for(std::size_t i = m; i < n; ++i) sa[i] = EMPTY;
@@ -128,11 +99,11 @@ namespace tracy
 	  if (!same) ++recUpper;
 	  sa[m + (sa[i] >> 1)] = (TInt) recUpper;
 	}
-	std::vector<TInt>().swap(lms);   // Recomputed after the recursion
+	std::vector<TInt>().swap(lms);
 	std::vector<TInt> recS;
 	recS.reserve(m);
 	for(std::size_t i = m; i < n; ++i) if (sa[i] != EMPTY) recS.push_back(sa[i]);
-	std::vector<TInt>().swap(sa);   // Release memory during recursion
+	std::vector<TInt>().swap(sa);
 	std::vector<TInt> recSa;
 	saIs(recS, m, recUpper, recSa);
 	std::vector<TInt>().swap(recS);
@@ -155,15 +126,10 @@ namespace tracy
     DnaFM(DnaFM const&) = delete;
     DnaFM& operator=(DnaFM const&) = delete;
 
-    // Build from the text tracy indexes today (upper-case bases, any other byte is a separator).
-    // The text is consumed (overwritten and released) to keep peak memory low.
-    // force64 selects 64-bit suffix array entries even for short texts (testing only).
-    // tag is stored in the index, see tag()
     bool build(std::string& text, uint32_t const saRate = 32, bool const force64 = false, uint64_t const tag = 0) {
       close();
       _tag = tag;
       if (saRate == 0) return false;
-      // Collapse every run of non-ACGT bytes into one separator (code 0); A,C,G,T -> 1..4
       uint64_t const origLen = text.size();
       std::vector<uint64_t> runPos;
       std::vector<uint64_t> runDelta;
@@ -191,7 +157,6 @@ namespace tracy
       else return _build<uint64_t>(text, origLen, runPos, runDelta, saRate);
     }
 
-    // Identifier of a genome: hash of the ordered sequence lengths, never zero
     static uint64_t lengthsTag(std::vector<uint64_t> const& lens) {
       uint64_t hsh = 0x9E3779B97F4A7C15ULL ^ (uint64_t) lens.size();
       for(std::size_t i = 0; i < lens.size(); ++i) {
@@ -201,7 +166,6 @@ namespace tracy
       return hsh ? hsh : 1;
     }
 
-    // Name of a temporary file next to path that is unique to this call
     static std::string tempName(std::string const& path) {
       static const char hex[] = "0123456789abcdef";
       std::random_device rd;
@@ -211,7 +175,6 @@ namespace tracy
       return name;
     }
 
-    // Write the index image to a file and flush it to disk
     bool write(std::string const& path) const {
       if (_h == NULL) return false;
       FILE* f = std::fopen(path.c_str(), "wb");
@@ -234,7 +197,6 @@ namespace tracy
       return ok;
     }
 
-    // Move a finished temporary file to its final name, replacing an existing file atomically
     static bool commit(std::string const& tmp, std::string const& path) {
 #ifdef _WIN32
       std::remove(path.c_str());
@@ -246,13 +208,11 @@ namespace tracy
       return true;
     }
 
-    // Write the index to a temporary file next to path and rename it, a partial index is never visible
     bool save(std::string const& path) const {
       std::string const tmp = tempName(path);
       return ((write(tmp)) && (commit(tmp, path)));
     }
 
-    // Map an index file read-only. Nothing is parsed or copied.
     bool open(std::string const& path) {
       close();
 #ifndef _WIN32
@@ -296,25 +256,21 @@ namespace tracy
     }
 
     bool empty() const { return _h == NULL; }
-    // Length of the indexed text including separators
     uint64_t textSize() const { return (_h == NULL) ? 0 : _h->origLen; }
     uint64_t indexBytes() const { return (_h == NULL) ? 0 : _h->fileSize; }
     uint64_t tag() const { return (_h == NULL) ? 0 : _h->tag; }
 
-    // Checksum of the entire index image, reads every page of a mapped index
     bool verify() const {
       if (_h == NULL) return false;
       return (_checksum((const uint8_t*) _h, _h->fileSize) == _h->checksum);
     }
 
-    // Number of occurrences of [b, e) in the text
     template<typename TIter>
     uint64_t count(TIter b, TIter e) const {
       uint64_t lo, hi;
       return _range(b, e, lo, hi) ? (hi - lo) : 0;
     }
 
-    // Start offsets (in the original text) of all occurrences of [b, e), unsorted
     template<typename TIter>
     uint64_t locate(TIter b, TIter e, THits& hits) const {
       hits.clear();
@@ -324,7 +280,6 @@ namespace tracy
       for(uint64_t row = lo; row < hi; ++row) {
 	uint64_t pos = 0;
 	if (!_sa(row, pos)) {
-	  // Damaged index
 	  hits.clear();
 	  return 0;
 	}
@@ -335,27 +290,27 @@ namespace tracy
 
   private:
     struct Header {
-      char magic[8];        // "TRACYFM" + 0
-      uint64_t version;     // Format version
-      uint64_t endian;      // 0x0102030405060708 as written by the builder
-      uint64_t fileSize;    // Total image size in bytes
-      uint64_t origLen;     // Length of the original text
-      uint64_t rows;        // Collapsed text length + 1 (sentinel)
-      uint64_t C[4];        // First row of suffixes starting with A, C, G, T
-      uint64_t saRate;      // Every saRate-th row has a suffix array sample
-      uint64_t saWidth;     // 4 or 8 bytes per sample
+      char magic[8];
+      uint64_t version;
+      uint64_t endian;
+      uint64_t fileSize;
+      uint64_t origLen;
+      uint64_t rows;
+      uint64_t C[4];
+      uint64_t saRate;
+      uint64_t saWidth;
       uint64_t nBlocks;
       uint64_t nSamples;
-      uint64_t nExc;        // Rows whose BWT symbol is a separator or the sentinel
-      uint64_t nRuns;       // Collapsed non-ACGT runs
-      uint64_t checksum;    // Checksum of the image, computed with this field set to zero
-      uint64_t tag;         // Caller-defined identifier of the indexed text, e.g., a hash of the chromosome lengths
+      uint64_t nExc;
+      uint64_t nRuns;
+      uint64_t checksum;
+      uint64_t tag;
       uint64_t reserved[14];
     };
 
     struct Block {
-      uint64_t cnt[4];      // Occurrences of each 2-bit code before this block
-      uint64_t w[12];       // 384 BWT symbols, 2 bits each
+      uint64_t cnt[4];
+      uint64_t w[12];
     };
     static_assert(sizeof(Header) == 256, "DnaFM::Header layout");
     static_assert(sizeof(Block) == 128, "DnaFM::Block layout");
@@ -366,7 +321,7 @@ namespace tracy
     void* _map;
     uint64_t _mapSize;
     uint64_t _tag;
-    std::vector<uint64_t> _own;    // Owned image (in-memory build, or non-mmap platforms)
+    std::vector<uint64_t> _own;
     const Header* _h;
     const Block* _blocks;
     const uint8_t* _samples;
@@ -385,7 +340,6 @@ namespace tracy
       }
     }
 
-    // Word-wise multiplicative hash of the image, the checksum field itself is skipped
     static inline uint64_t _checksum(const uint8_t* base, uint64_t const size) {
       uint64_t const skip = offsetof(Header, checksum) / 8;
       uint64_t const words = size / 8;
@@ -413,7 +367,6 @@ namespace tracy
       if ((h->version != VERSION) || (h->endian != 0x0102030405060708ULL)) return false;
       if ((h->saRate == 0) || ((h->saWidth != 4) && (h->saWidth != 8))) return false;
       if ((size % 8) || (h->fileSize != size) || (h->rows == 0)) return false;
-      // Guard the size arithmetic against corrupt headers before trusting any offset
       if ((h->rows > 8 * size) || (h->nBlocks > size) || (h->nSamples > size) || (h->nExc > size) || (h->nRuns > size)) return false;
       if (_imageSize(*h) != size) return false;
       if ((h->nBlocks != h->rows / BLOCKBASES + 1) || (h->nSamples != (h->rows - 1) / h->saRate + 1)) return false;
@@ -432,7 +385,6 @@ namespace tracy
       _runPos = (const uint64_t*) p;
       p += h->nRuns * sizeof(uint64_t);
       _runDelta = (const uint64_t*) p;
-      // The small tables are validated entirely
       for(uint64_t i = 0; i < h->nExc; ++i) {
 	if ((_excRow[i] >= h->rows) || (_excSa[i] >= h->rows) || ((i) && (_excRow[i - 1] >= _excRow[i]))) return false;
       }
@@ -443,13 +395,11 @@ namespace tracy
       return true;
     }
 
-    // Bit 2k is set iff symbol k of the packed word equals code c
     static inline uint64_t _match(uint64_t const w, uint8_t const c) {
       uint64_t const x = w ^ (c * 0x5555555555555555ULL);
       return ~(x | (x >> 1)) & 0x5555555555555555ULL;
     }
 
-    // Occurrences of 2-bit code c in BWT[0, i), exceptions counted as code 0
     inline uint64_t _rankRaw(uint8_t const c, uint64_t const i) const {
       Block const& b = _blocks[i / BLOCKBASES];
       uint32_t const r = i % BLOCKBASES;
@@ -485,11 +435,10 @@ namespace tracy
       return true;
     }
 
-    // Suffix array value (collapsed coordinates) of a row, false for a damaged index
     inline bool _sa(uint64_t row, uint64_t& pos) const {
       uint64_t steps = 0;
       while (row % _h->saRate) {
-	uint8_t const c = (_blocks[row / BLOCKBASES].w[(row % BLOCKBASES) >> 5] >> (2 * (row & 31))) & 3;   // BLOCKBASES is a multiple of 32
+	uint8_t const c = (_blocks[row / BLOCKBASES].w[(row % BLOCKBASES) >> 5] >> (2 * (row & 31))) & 3;
 	if (c == 0) {
 	  uint64_t const idx = _excBefore(row);
 	  if ((idx < _h->nExc) && (_excRow[idx] == row)) {
@@ -567,7 +516,7 @@ namespace tracy
 	  TInt const v = (TInt) pos;
 	  std::memcpy(samples + sizeof(TInt) * (row / saRate), &v, sizeof(TInt));
 	}
-	uint8_t const sym = (pos == 0) ? 0 : (uint8_t) text[pos - 1];   // 0: sentinel or separator
+	uint8_t const sym = (pos == 0) ? 0 : (uint8_t) text[pos - 1];
 	uint8_t c = 0;
 	if (sym == 0) {
 	  excRow[nexc] = row;
@@ -577,7 +526,6 @@ namespace tracy
 	blocks[row / BLOCKBASES].w[(row % BLOCKBASES) >> 5] |= ((uint64_t) c) << (2 * (row & 31));
 	++running[c];
       }
-      // Trailing block needs its checkpoint if rows is a multiple of BLOCKBASES
       if (h.rows % BLOCKBASES == 0) {
 	Block& b = blocks[h.rows / BLOCKBASES];
 	for(uint32_t c = 0; c < 4; ++c) b.cnt[c] = running[c];
