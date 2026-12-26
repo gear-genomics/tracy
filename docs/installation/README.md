@@ -13,7 +13,6 @@ To build Tracy from source, you need some build essentials and the Boost librari
 ```bash
 apt install \
     build-essential g++ \
-    cmake \
     git-all \
     liblzma-dev \
     zlib1g-dev \
@@ -42,8 +41,7 @@ To build Tracy from source, you will need the following libraries:
 
 ```bash
 brew install \
-     cmake \
-     zlib \
+      zlib \
      readline \
      xz \
      bzip2 \

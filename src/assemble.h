@@ -6,7 +6,6 @@
 #include "msa.h"
 #include "trim.h"
 
-using namespace sdsl;
 
 namespace tracy {
   

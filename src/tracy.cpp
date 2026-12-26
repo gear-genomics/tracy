@@ -62,6 +62,9 @@ int tracyMain(int argc, char **argv) {
     bsd();
     return 0;
   }
+  else if ((std::string(argv[1]) == "selftest")) {
+    return indexSelfTest();
+  }
   else if ((std::string(argv[1]) == "index")) {
     return index(argc-1,argv+1);
   }

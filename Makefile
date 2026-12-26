@@ -13,7 +13,6 @@ DEBUG ?= 0
 STATIC ?= 0
 
 # Submodules
-SDSL_ROOT ?= ${PWD}/src/sdslLite/
 JLIB ?= ${PWD}/src/jlib/
 
 # Install dir
@@ -23,8 +22,8 @@ bindir ?= $(exec_prefix)/bin
 
 # Flags
 CXX ?= g++
-CXXFLAGS += -std=c++17 -isystem ${JLIB} -isystem ${HTSLIBINCDIR} -isystem ${SDSL_ROOT}/include -pedantic -W -Wall
-LDFLAGS += -L${HTSLIBLIBDIR} -L${SDSL_ROOT}/lib -lboost_iostreams -lboost_filesystem -lboost_program_options -lboost_date_time -ldl -lpthread
+CXXFLAGS += -std=c++17 -isystem ${JLIB} -isystem ${HTSLIBINCDIR} -pedantic -W -Wall
+LDFLAGS += -L${HTSLIBLIBDIR} -lboost_iostreams -lboost_filesystem -lboost_program_options -lboost_date_time -ldl -lpthread
 
 # Boost location
 ifneq (${BOOSTINCDIR},)
@@ -53,13 +52,9 @@ endif
 ifeq (${HTSLIBINCDIR}, ${PWD}/src/htslib/)
 	SUBMODULES += .htslib
 endif
-ifeq (${SDSL_ROOT}, ${PWD}/src/sdslLite/)
-	SUBMODULES += .sdsl
-endif
 
 
 # External sources
-SDSLSOURCES = $(wildcard src/xxsds/lib/*.cpp)
 SOURCES = $(wildcard src/*.cpp) $(wildcard src/*.h)
 HTSLIBSOURCES = $(wildcard src/htslib/*.c) $(wildcard src/htslib/*.h)
 PBASE=$(shell pwd)
@@ -69,9 +64,6 @@ BUILT_PROGRAMS = src/tracy
 TARGETS = ${SUBMODULES} ${BUILT_PROGRAMS}
 
 all:   	$(TARGETS)
-
-.sdsl: $(SDSLSOURCES)
-	if [ -r src/xxsds/install.sh ]; then cd src/xxsds/build && ./clean.sh && cmake -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX=${PBASE}/src/sdslLite -DSDSL_BUILD_TESTS=OFF -DSDSL_BUILD_EXAMPLES=OFF -DSDSL_BUILD_TUTORIAL=OFF .. && make -j 8 sdsl && make install && cd ../../../ && touch .sdsl; fi
 
 .htslib: $(HTSLIBSOURCES)
 	if [ -r src/htslib/Makefile ]; then cd src/htslib && autoreconf -i && ./configure --disable-s3 --disable-gcs --disable-libcurl --disable-plugins && $(MAKE) lib-static && cd ../../ && touch .htslib; fi
@@ -85,7 +77,6 @@ install: ${BUILT_PROGRAMS}
 
 clean:
 	if [ -r src/htslib/Makefile ]; then cd src/htslib && $(MAKE) clean; fi
-	if [ -r src/xxsds/install.sh ]; then rm -rf src/sdslLite/; fi
 	rm -f $(TARGETS) $(TARGETS:=.o) ${SUBMODULES}
 
 distclean: clean

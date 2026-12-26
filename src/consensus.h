@@ -19,7 +19,6 @@
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/filesystem.hpp>
 
-#include <sdsl/suffix_arrays.hpp>
 
 #include <htslib/faidx.h>
 
@@ -32,7 +31,6 @@
 #include "json.h"
 #include "profile.h"
 
-using namespace sdsl;
 
 namespace tracy {
 

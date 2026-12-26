@@ -30,4 +30,4 @@ The BSD 3-Clause license. Consult the accompanying [LICENSE](https://github.com/
 
 ## Credits
 
-[HTSlib](https://github.com/samtools/htslib) for all genomic alignment and variant processing. [Boost](https://www.boost.org/) and [SDSL](https://github.com/xxsds/sdsl-lite) for various data structures and algorithms. [Claude](https://claude.com/) for bug fixes, performance improvements, and code suggestions.
+[HTSlib](https://github.com/samtools/htslib) for all genomic alignment and variant processing. [Boost](https://www.boost.org/) for various data structures and algorithms. [Claude](https://claude.com/) for bug fixes, performance improvements, and code suggestions.

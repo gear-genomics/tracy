@@ -36,17 +36,16 @@ Alignment of a trace file to a large reference genome requires a pre-built index
 to the human reference genome version hg38 you first need to index the reference FASTA file.
 
 ```bash
-tracy index -o hg38.fa.fm9 hg38.fa.gz
 samtools faidx hg38.fa.gz
+tracy index hg38.fa.gz
 ```
 
+The index is written next to the genome as `hg38.fa.fmi` and this is where tracy expects it.
 Once that index has been created you can then align a Chromatogram trace file to the indexed genome.
 
 ```bash
 tracy align -r hg38.fa.gz input.ab1
 ```
-
-Obviously, the index needs to be built only once.
 
 ## Genome index
 

@@ -17,7 +17,6 @@
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/filesystem.hpp>
 
-#include <sdsl/suffix_arrays.hpp>
 
 #include <htslib/faidx.h>
 
@@ -30,7 +29,6 @@
 #include "json.h"
 #include "profile.h"
 
-using namespace sdsl;
 
 namespace tracy {
 
@@ -229,7 +227,7 @@ namespace tracy {
       TProfile prefslice;	  
       if (rs.filetype == 0) {
 	// Indexed genome
-	csa_wt<> fm_index;
+	DnaFM fm_index;
 	if (!loadFMIdx(c, rs, fm_index)) return -1;
 	if (!getReferenceSlice(c, fm_index, bc, rs)) return -1;
 	createProfile(c, rs, prefslice);

@@ -4,6 +4,7 @@
 #include <htslib/faidx.h>
 
 #include "fasta.h"
+#include "dnafm.h"
 
 namespace tracy
 {
@@ -74,8 +75,6 @@ namespace tracy
   template<typename TConfig, typename TFMIdx>
   inline bool
   loadFMIdx(TConfig const& c, ReferenceSlice& rs, TFMIdx& fm_index) {
-    
-    // What kind of reference?
     std::ifstream ifile(c.genome.c_str(), std::ios::binary | std::ios::in);
     if (ifile.is_open()) {
       char fcode[4];
@@ -85,21 +84,20 @@ namespace tracy
 	// Gzipped fasta
 	rs.filetype = 0;
 	boost::filesystem::path op = c.genome.parent_path() / c.genome.stem();
-	boost::filesystem::path outfile(op.string() + ".dump");
-	std::string index_file = op.string() + ".fm9";
+	std::string index_file = op.string() + ".fmi";
 
 	// Load FM index
 	boost::posix_time::ptime now = boost::posix_time::second_clock::local_time();
 	std::cout << '[' << boost::posix_time::to_simple_string(now) << "] " << "Load FM-Index" << std::endl;
 
-	// Check if that's an old index file
 	if (!boost::filesystem::exists(index_file)) {
 	  std::cerr << "Reference genome index is missing: " << index_file << std::endl;
-	  std::cerr << "Please note that the reference needs to be bgzip compressed and indexed using tracy index." << std::endl;
+	  if (boost::filesystem::exists(op.string() + ".fm9")) std::cerr << "An index in the former data format (.fm9) is present, please rebuild the index using tracy index." << std::endl;
+	  else std::cerr << "Please note that the reference needs to be bgzip compressed and indexed using tracy index." << std::endl;
 	  return false;
 	}
-	if (!load_from_checked_file(fm_index, index_file)) {
-	  std::cerr << "Old index data format. Please rebuild your reference genome index!" << std::endl;
+	if (!fm_index.open(index_file)) {
+	  std::cerr << "Reference genome index cannot be loaded, the file is damaged or has an unknown data format. Please rebuild the index using tracy index --force!" << std::endl;
 	  return false;
 	}
       } else if (traceFormat(c.genome.string()) >= 0) {
@@ -121,7 +119,11 @@ namespace tracy
 	basecall(wt, wtbc, c.pratio);
 	rs.chr = "wildtype";
 	rs.refslice = wtbc.primary;
-	construct_im(fm_index, rs.refslice.c_str(), 1);
+	std::string indexText(rs.refslice);
+	if (!fm_index.build(indexText)) {
+	  std::cerr << "Wildtype trace cannot be indexed!" << std::endl;
+	  return false;
+	}
       }
       else if (_isFastaFile(c.genome.string())) {
 	rs.filetype = 1;
@@ -158,13 +160,16 @@ namespace tracy
 	  }
 	  fafile.close();
 	}
-	// Replace degenerate bases with N; reject gaps and other non-[ACGTN] characters
 	if (!_replaceDegenerateBases(tmpfasta)) {
 	  std::cerr << "FASTA file contains non-IUPAC characters." << std::endl;
 	  return false;
 	}
 	rs.refslice = tmpfasta;
-	construct_im(fm_index, rs.refslice.c_str(), 1);
+	std::string indexText(rs.refslice);
+	if (!fm_index.build(indexText)) {
+	  std::cerr << "FASTA reference cannot be indexed!" << std::endl;
+	  return false;
+	}
       } else {
 	std::cerr << "Couldn't recognize reference file format!" << std::endl;
 	return false;
@@ -215,20 +220,20 @@ namespace tracy
     for(uint32_t i = trimLeft; ((i < trimLeft + kmer) && (i < consensus.size())); ++i) {
       if (consensus[i] == 'N') ++ncount;
     }
+    DnaFM::THits locations;
     // Only full-length k-mers
     for(uint32_t k = trimLeft; ((k < (consensus.size() - trimRight)) && (k + kmer <= consensus.size())); ++k) {
       if (ncount == 0) {
 	std::string seq = consensus.substr(k, kmer);
-	std::size_t occs = sdsl::count(fm_index, seq.begin(), seq.end());
+	std::size_t occs = fm_index.count(seq.begin(), seq.end());
 	if (unique) {
 	  if (occs == 1) {
-	    auto locations = locate(fm_index, seq.begin(), seq.end());
-	    hits.push_back(std::make_pair((int64_t) locations[0] - (int64_t) k, k));
+	    if (fm_index.locate(seq.begin(), seq.end(), locations) == 1) hits.push_back(std::make_pair((int64_t) locations[0] - (int64_t) k, k));
 	  }
 	} else {
 	  // Exclude ubiquitously mapping k-mers
 	  if ((occs > 0) && (occs < 1000)) {
-	    auto locations = locate(fm_index, seq.begin(), seq.end());
+	    occs = fm_index.locate(seq.begin(), seq.end(), locations);
 	    for(std::size_t m = 0; m < occs; ++m) {
 	      hits.push_back(std::make_pair((int64_t) locations[m] - (int64_t) k, k));
 	    }
@@ -258,14 +263,16 @@ namespace tracy
 	return false;
       }
       seqlen.resize(faidx_nseq(fai));
-      uint64_t genomeSize = 1;   // Index terminator
+      uint64_t genomeSize = 0;
+      std::vector<uint64_t> chrLens;
       for(int32_t refIndex = 0; refIndex < faidx_nseq(fai); ++refIndex) {
 	std::string seqname(faidx_iseq(fai, refIndex));
 	seqlen[refIndex] = faidx_seq_len(fai, seqname.c_str()) + 1;
 	genomeSize += seqlen[refIndex];
+	chrLens.push_back((uint64_t) seqlen[refIndex] - 1);
       }
-      if ((uint64_t) fm_index.size() != genomeSize) {
-	std::cerr << "Reference genome index does not match the reference genome (index: " << fm_index.size() << " characters, genome: " << genomeSize << "). Please rebuild the index using tracy index --force!" << std::endl;
+      if ((fm_index.textSize() != genomeSize) || (fm_index.tag() != DnaFM::lengthsTag(chrLens))) {
+	std::cerr << "Reference genome index does not match the reference genome (different chromosome lengths). Please rebuild the index using tracy index!" << std::endl;
 	fai_destroy(fai);
 	return false;
       }

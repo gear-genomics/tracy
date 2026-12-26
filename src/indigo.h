@@ -9,7 +9,6 @@
 #include "variants.h"
 #include "fmindex.h"
 
-using namespace sdsl;
 
 namespace tracy {
   
@@ -228,7 +227,7 @@ namespace tracy {
     if ((rs.filetype == 0) || (rs.filetype == 1)) {
       if (rs.filetype == 0) {
 	// Indexed genome
-	csa_wt<> fm_index;
+	DnaFM fm_index;
 	if (!loadFMIdx(c, rs, fm_index)) return -1;
 	if (!getReferenceSlice(c, fm_index, bc, rs)) return -1;
 	createProfile(c, rs, prefslice);
