@@ -5,7 +5,7 @@ namespace tracy
 {
 
 
-  std::string tracyVersionNumber = "0.10.1";
+  std::string tracyVersionNumber = "0.10.2";
 
   inline 
     void printTitle(std::string const& title) 
