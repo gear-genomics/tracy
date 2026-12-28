@@ -2,7 +2,23 @@
 
 Tracy is available as a [Bioconda package](https://anaconda.org/bioconda/tracy), a [Homebrew formula](https://formulae.brew.sh/formula/tracy-genomics), a [Singularity container](https://github.com/gear-genomics/tracy/releases) or as a minimal [Docker container](https://hub.docker.com/r/geargenomics/tracy/).
 
-If desired, you can compile Tracy from source on Ubuntu or macOS to suit your specific needs.
+## Installation using Package Managers
+
+### Homebrew
+
+Tracy can be installed with [Homebrew](https://brew.sh/). The formula is called `tracy-genomics`.
+
+```bash
+brew install tracy-genomics
+tracy -h
+```
+
+### Bioconda
+
+```bash
+conda install -c conda-forge -c bioconda tracy
+tracy -h
+```
 
 ## Installation from Source
 
